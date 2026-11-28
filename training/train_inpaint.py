@@ -2,7 +2,8 @@
 
 사용:
   py -3.12 -m training.train_inpaint --name smoke_inp --steps 200
-  py -3.12 -m training.train_inpaint --name inp1 --steps 60000        # 본 학습 (이어서: --resume)
+  py -3.12 -m training.train_inpaint --name inp2 --steps 60000        # 본 학습 (이어서: --resume)
+  inp1은 --max-comp 0 --fill-parts 로 돌린 것과 같음 (눈·눈썹·입술, 큰 띠도 구멍)
 
 손실: 구멍 안 L1 ×6 + 구멍 밖 L1 ×1 + 구멍 안 기울기 L1 ×2 + (gan-start 걸음부터) PatchGAN 힌지 ×gan
 검증: 같은 조각·구멍 고정. 구멍 안 평균 오차(0~255) — 모델(err_pred) vs OpenCV 고전 채우기(err_base)
@@ -107,6 +108,8 @@ def main(argv=None) -> int:
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--val-every", type=int, default=1000)
     ap.add_argument("--val-items", type=int, default=400)
+    ap.add_argument("--max-comp", type=int, default=6000, help="이보다 큰 메움 덩어리는 버림 (0 = 모두, inp1)")
+    ap.add_argument("--fill-parts", action="store_true", help="눈·눈썹·입술도 구멍으로 (inp1과 같게)")
     ap.add_argument("--resume", action="store_true")
     ap.add_argument("--seed", type=int, default=0)
     a = ap.parse_args(argv)
@@ -127,8 +130,9 @@ def main(argv=None) -> int:
         tk, vk = tk[:-cut], tk[-cut:]
     vk = vk[:a.val_items]
     print(f"학습 {len(tk)} / 검증 {len(vk)}", flush=True)
-    tr = InpaintDataset(work, tk, a.patch, augment=True)
-    va = InpaintDataset(work, vk, a.patch, fixed_seed=1)
+    hole = dict(keep_parts=not a.fill_parts, max_comp=a.max_comp)
+    tr = InpaintDataset(work, tk, a.patch, augment=True, **hole)
+    va = InpaintDataset(work, vk, a.patch, fixed_seed=1, **hole)
     tl = DataLoader(tr, a.batch, shuffle=True, num_workers=a.workers, pin_memory=True, drop_last=True,
                     persistent_workers=a.workers > 0)
     vl = DataLoader(va, a.batch, shuffle=False, num_workers=a.workers, pin_memory=True)

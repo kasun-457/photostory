@@ -23,6 +23,32 @@ from torch.utils.data import Dataset
 from .crop_pairs import load_npz
 
 FILL_GROW = 3          # 메움 덩어리를 이만큼(px) 넓혀 구멍으로 (경계 이음매가 정답 쪽에 남지 않게)
+# 구멍에서 빼는 부위 (inp2부터). 눈·눈썹·입술은 둘레만 보고 새로 그릴 수 없고, 새로 그리면 본인처럼 안 보인다.
+# inp1 미리보기에서 눈 전체가 구멍으로 잡혀 흐릿하게 채워졌음. 앱에서도 이 부위는 메우지 않는다.
+KEEP_PARTS = ("왼눈", "오른눈", "왼눈썹", "오른눈썹", "입술")
+PART_GROW = 9
+# 이보다 큰 메움 덩어리는 쓰지 않는다 (inp2부터). 표본 200쌍에서 메움 화소의 72%가 6,000px 넘는 덩어리였고,
+# 대부분 머리 윤곽을 따라 길게 잡힌 띠 (배경을 희게 올리며 머리카락 끝이 밝아진 것, 학습설계 3-1).
+MAX_COMP = 6000
+
+
+def parts_mask(regions: dict, h: int, w: int, names=KEEP_PARTS, grow: int = PART_GROW) -> np.ndarray:
+    m = np.zeros((h, w), np.uint8)
+    for n in names:
+        if n in regions:
+            cv2.fillPoly(m, [np.round(np.asarray(regions[n])).astype(np.int32).reshape(-1, 1, 2)], 1)
+    return cv2.dilate(m, np.ones((2 * grow + 1,) * 2, np.uint8)) if grow else m
+
+
+def limit_fill(fill: np.ndarray, keep: np.ndarray | None, max_comp: int) -> np.ndarray:
+    """부위를 빼고, 너무 큰 덩어리를 버린다. bool H×W → bool."""
+    f = fill & ~(keep > 0) if keep is not None else fill.copy()
+    if max_comp:
+        n, lab, st, _ = cv2.connectedComponentsWithStats(f.astype(np.uint8), connectivity=8)
+        ok = np.zeros(n, bool)
+        ok[1:] = st[1:, cv2.CC_STAT_AREA] <= max_comp
+        f = ok[lab]
+    return f
 
 
 def list_items(work: Path, split: str | None = None) -> list[str]:
@@ -51,10 +77,13 @@ def synth_mask(rng: np.random.Generator, p: int) -> np.ndarray:
 
 class InpaintDataset(Dataset):
     def __init__(self, work: Path, keys: list[str], patch: int = 256, augment: bool = False,
-                 synth: float = 0.3, fixed_seed: int | None = None):
-        """fixed_seed가 있으면 i번째 항목은 언제나 같은 조각·구멍 (검증용)."""
+                 synth: float = 0.3, fixed_seed: int | None = None, keep_parts: bool = True,
+                 max_comp: int = MAX_COMP):
+        """fixed_seed가 있으면 i번째 항목은 언제나 같은 조각·구멍 (검증용).
+        keep_parts=False, max_comp=0 이면 inp1과 같은 구멍."""
         self.work, self.keys, self.p = Path(work), keys, patch
         self.augment, self.synth, self.fixed_seed = augment, synth, fixed_seed
+        self.keep_parts, self.max_comp = keep_parts, max_comp
 
     def __len__(self):
         return len(self.keys)
@@ -78,6 +107,8 @@ class InpaintDataset(Dataset):
         valid = meta["valid"]
         if valid.shape != (h, w):
             valid = cv2.resize(valid, (w, h), interpolation=cv2.INTER_NEAREST)
+        keep = parts_mask(meta.get("regions", {}), h, w) if self.keep_parts else None
+        fill = limit_fill(fill, keep, self.max_comp)
 
         use_fill = fill.any() and rng.random() >= self.synth
         pool = np.flatnonzero(fill) if use_fill else np.flatnonzero(person > 128)
@@ -94,6 +125,8 @@ class InpaintDataset(Dataset):
             m = synth_mask(rng, p) * (person[sl] > 128)
             if not m.any():
                 m = synth_mask(rng, p)
+            if keep is not None:
+                m = m * (1 - keep[sl])
         lw = (valid[sl] > 128).astype(np.float32)
         m = m.astype(np.float32) * lw
         if self.augment and rng.random() < 0.5:

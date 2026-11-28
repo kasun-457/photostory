@@ -64,3 +64,15 @@ def test_telea_baseline_fills_flat_hole():
     m[10:20, 10:20] = 1
     out = telea_baseline(img * (1 - m[..., None]), m)
     assert abs(float(out[15, 15].mean()) - 0.5) < 0.02
+
+
+def test_limit_fill_drops_parts_and_big_blobs():
+    from training.inpaint_data import limit_fill, parts_mask
+    fill = np.zeros((200, 200), bool)
+    fill[10:20, 10:20] = True          # 작은 메움 (남김)
+    fill[50:70, 50:70] = True          # 눈 위 (뺌)
+    fill[100:190, 100:190] = True      # 큰 띠 (버림)
+    keep = parts_mask({"왼눈": [[48, 48], [72, 48], [72, 72], [48, 72]]}, 200, 200, grow=2)
+    f = limit_fill(fill, keep, 6000)
+    assert f[15, 15] and not f[60, 60] and not f[150, 150]
+    assert limit_fill(fill, None, 0)[150, 150]          # inp1과 같게
