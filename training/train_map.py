@@ -216,7 +216,7 @@ def main(argv=None) -> int:
                 logw.writerow(row)
                 logf.flush()
                 ck = dict(model=net.state_dict(), opt=opt.state_dict(), sched=sched.state_dict(), step=step,
-                          best=min(best, ev["err_pred"]), args=vars(a) | {"work": str(a.work)})
+                          best=min(best, ev["err_pred"]), args={k: str(v) if isinstance(v, Path) else v for k, v in vars(a).items()})
                 torch.save(ck, run / "last.pt")
                 if ev["err_pred"] < best:
                     best = ev["err_pred"]
