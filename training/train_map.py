@@ -3,6 +3,8 @@
 사용:
   py -3.12 -m training.train_map --name smoke --steps 300             # 짧게 돌려 보기
   py -3.12 -m training.train_map --name v1 --steps 40000              # 본 학습 (이어서: --resume)
+  py -3.12 -m training.train_map --name v2 --steps 30000 --batch 5 --flow-w 0.5 --ms-recon 3 --bg-flow-w 0.05
+      --init C:/photostory_data/runs/v1/best.pt              # v2: 유동화를 더 배우게 (v1에서 이어 받음)
 
 손실 (사람 영역 안에서만, 배경은 규칙 단계가 맡음):
   지도   : 유동화 L1 · 피부 비율 L1 · 톤 배율 L1(1/4 해상도) · 메움 BCE
@@ -37,7 +39,11 @@ def masked_mean(x: torch.Tensor, m: torch.Tensor) -> torch.Tensor:
     return (x * m).sum() / m.sum().clamp_min(1.0)
 
 
-def losses(pred: dict, b: dict) -> dict[str, torch.Tensor]:
+def losses(pred: dict, b: dict, lam: dict | None = None, ms: int = 1, bg: float = 0.0) -> dict[str, torch.Tensor]:
+    """ms: 결과 손실을 1, 1/2, 1/4 … 해상도 몇 단계에서 볼지 (v2: 3). 줄인 해상도에서도 비교하면
+    유동화가 크게 틀렸을 때도 기울기가 닿는다 (grid_sample 기울기는 이웃 화소만 봄).
+    bg: 사람 영역 밖 유동화를 0으로 당기는 무게 (v1 미리보기의 배경 띠)."""
+    lam = lam or LAMBDA
     m = b["region"]
     out = {}
     out["flow"] = masked_mean((pred["flow"] - b["flow"]).abs().sum(1, keepdim=True), m)
@@ -48,8 +54,16 @@ def losses(pred: dict, b: dict) -> dict[str, torch.Tensor]:
     bce = F.binary_cross_entropy_with_logits(pred["fill"], b["fill"], pos_weight=pw, reduction="none")
     out["fill"] = masked_mean(bce, m)
     rec = apply_maps(b["rgb"], b["s1"], pred["flow"], b["affine"], pred["gain"], pred["alpha"])
-    out["recon"] = masked_mean((rec - b["ret"]).abs().mean(1, keepdim=True), m * (1 - b["fill"]))
-    out["total"] = sum(LAMBDA[k] * v for k, v in out.items())
+    rm = m * (1 - b["fill"])
+    rl = []
+    for i in range(ms):
+        k = 2 ** i
+        x, y, w = (rec, b["ret"], rm) if k == 1 else (F.avg_pool2d(rec, k), F.avg_pool2d(b["ret"], k), F.avg_pool2d(rm, k))
+        rl.append(masked_mean((x - y).abs().mean(1, keepdim=True), w))
+    out["recon"] = sum(rl) / len(rl)
+    if bg:
+        out["bg_flow"] = masked_mean(pred["flow"].abs().sum(1, keepdim=True), 1 - m)
+    out["total"] = sum(lam.get(k, bg if k == "bg_flow" else 0) * v for k, v in out.items())
     return out
 
 
@@ -115,6 +129,10 @@ def main(argv=None) -> int:
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--val-every", type=int, default=1000)
     ap.add_argument("--val-batches", type=int, default=50)
+    ap.add_argument("--flow-w", type=float, default=LAMBDA["flow"], help="유동화 지도 손실 무게 (v1 0.1)")
+    ap.add_argument("--ms-recon", type=int, default=1, help="결과 손실 해상도 단계 수 (v1 1)")
+    ap.add_argument("--bg-flow-w", type=float, default=0.0, help="사람 밖 유동화를 0으로 (v1 0)")
+    ap.add_argument("--init", type=Path, default=None, help="처음 값으로 쓸 다른 학습의 .pt (이어 하기가 아닐 때)")
     ap.add_argument("--resume", action="store_true")
     ap.add_argument("--seed", type=int, default=0)
     a = ap.parse_args(argv)
@@ -141,6 +159,10 @@ def main(argv=None) -> int:
     vl = DataLoader(va, a.batch, shuffle=False, num_workers=a.workers, pin_memory=True)
 
     net = CorrectionMapNet().to(device)
+    lam = LAMBDA | {"flow": a.flow_w}
+    if a.init and not (a.resume and (run / "last.pt").exists()):
+        net.load_state_dict(torch.load(a.init, map_location=device)["model"])
+        print(f"처음 값: {a.init}", flush=True)
     opt = torch.optim.AdamW(net.parameters(), a.lr, weight_decay=1e-4)
     warm = min(1000, a.steps // 10)
     sched = torch.optim.lr_scheduler.LambdaLR(
@@ -167,7 +189,7 @@ def main(argv=None) -> int:
             with torch.autocast("cuda", dtype=torch.bfloat16, enabled=device == "cuda"):
                 pred = net(b["rgb"], b["aux"])
             pred = {k: v.float() for k, v in pred.items()}
-            ls = losses(pred, b)
+            ls = losses(pred, b, lam, a.ms_recon, a.bg_flow_w)
             opt.zero_grad(set_to_none=True)
             ls["total"].backward()
             torch.nn.utils.clip_grad_norm_(net.parameters(), 1.0)
