@@ -27,3 +27,12 @@ roles:
     license: "Apache-2.0 (MediaPipe 모델 카드 기준, 판매 전 재확인 필요)"
     commercial: unknown
     version: "float16/1"
+  correction_map:
+    # 학습설계 3-6. 사진이야기 수정본으로 처음부터 학습 (남의 가중치 없음). 받는 곳 없음: training/export_onnx.py로 만듦.
+    adapter: learned_map.LearnedCorrectionMap
+    file: correction_map.onnx
+    inpaint_file: inpaint.onnx
+    optional: true          # 없으면 규칙 방식으로 보정 (core/processor.learned_ready)
+    license: "자체 학습 모델 (사진이야기 데이터)"
+    commercial: true
+    version: "보정 지도 v1 + 부분 생성형 inp2"

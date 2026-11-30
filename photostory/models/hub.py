@@ -39,8 +39,10 @@ class ModelHub:
     def file_path(self, role: str) -> Path:
         return self.files_dir / self.roles[role]["file"]
 
-    def missing_files(self) -> list[str]:
-        return [r for r, c in self.roles.items() if c.get("file") and not self.file_path(r).exists()]
+    def missing_files(self, include_optional: bool = False) -> list[str]:
+        """빠진 모델 파일. optional 역할(학습 모델: 없으면 규칙 방식으로 감)은 include_optional일 때만."""
+        return [r for r, c in self.roles.items()
+                if c.get("file") and (include_optional or not c.get("optional")) and not self.file_path(r).exists()]
 
     def get(self, role: str, expected: type[R] | None = None) -> R:
         with self._lock:

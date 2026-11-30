@@ -27,6 +27,7 @@ class AppSettings:
     font_path: str = ""                # 비우면 기본 글꼴(나눔고딕 Bold)
     hidden_specs: list[str] = field(default_factory=list)
     disabled_steps: list[str] = field(default_factory=list)
+    map_mode: str = "rule"             # 보정 방식: "rule" 규칙 / "learned" 학습 모델 (학습설계 3-6)
     last_purposes: list[str] = field(default_factory=list)
 
     @property
@@ -46,6 +47,8 @@ class AppSettings:
             s = cls(**{k: v for k, v in d.items() if k in known})
         except (OSError, ValueError, TypeError):
             pass
+        if s.map_mode not in ("rule", "learned"):
+            s.map_mode = "rule"
         if s.default_level not in LEVELS:
             s.default_level = "기본"
         return s

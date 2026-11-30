@@ -4,12 +4,14 @@ session → RenderParams 변환, prepare 캐시(경로별), 미리보기/원본 
 """
 from __future__ import annotations
 
+import importlib.util
 import threading
 from pathlib import Path
 
 from ..models.hub import ModelHub
 from ..steps import default_steps
 from ..steps.background import background_rgb_for
+from ..steps.learned import REPLACES
 from .pipeline import Analysis, CancelToken, Pipeline, RenderParams, RenderResult
 from .glasses import prepare_glasses
 from .prepare import analyze
@@ -23,6 +25,9 @@ class Processor:
         self.specs = specs
         self.font = font
         self.pipeline = Pipeline(default_steps())
+        for st in self.pipeline.steps:          # 모델을 쓰는 단계 (학습 보정)
+            if hasattr(st, "attach"):
+                st.attach(hub)
         self._analyses: dict[Path, Analysis] = {}
         self._events: dict[Path, threading.Event] = {}
         self._errors: dict[Path, Exception] = {}
@@ -83,6 +88,21 @@ class Processor:
                 a.extra["glasses_note"] = f"안경: 안경 쓴 사진을 쓰지 못함 ({e})"
         self.pipeline.reset(a)
 
+    # ---------- 보정 방식 (학습설계 3-6)
+    def learned_ready(self) -> bool:
+        """학습 모델 파일 둘과 onnxruntime이 다 있는지."""
+        cfg = self.hub.roles.get("correction_map")
+        if not cfg:
+            return False
+        p = self.hub.file_path("correction_map")
+        return (p.exists() and (p.parent / cfg.get("inpaint_file", "inpaint.onnx")).exists()
+                and importlib.util.find_spec("onnxruntime") is not None)
+
+    def map_mode(self, session: Session) -> str:
+        if session.map_mode != "learned":
+            return "rule"
+        return "learned" if self.learned_ready() else "fallback"
+
     # ---------- render
     def chosen_specs(self, session: Session) -> list[Spec]:
         out = []
@@ -96,6 +116,7 @@ class Processor:
     def params(self, session: Session) -> RenderParams:
         specs = self.chosen_specs(session)
         c = session.customer
+        mode = self.map_mode(session)
         return RenderParams(
             values={
                 "name": c.name.strip(),
@@ -111,8 +132,11 @@ class Processor:
                 "placements": {s.id: session.placement(s.id) for s in specs},
                 "bg_color": background_rgb_for(specs) if specs else (255, 255, 255),
                 "font": str(self.font) if self.font else None,
+                "map_mode": mode,
             },
-            disabled=frozenset(session.disabled_steps),
+            # 학습 모델이면 규칙 단계 중 학습 보정이 대신하는 것을 끄고, 아니면 학습 보정 단계를 끈다
+            disabled=frozenset(session.disabled_steps) | (set(REPLACES) if mode == "learned" else
+                                                           set() if mode == "fallback" else {"learned_map"}),
         )
 
     def render(self, session: Session, preview: bool, token: CancelToken | None = None,

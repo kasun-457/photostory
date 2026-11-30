@@ -100,11 +100,14 @@ class PoseLandmarks(Role):
 
 
 class CorrectionMap(Role):
-    """학습 모델(보정 지도). 처음엔 가이드 규칙 어댑터, 학습 후 학습 모델 어댑터로 교체 (1·3단계)."""
+    """학습 모델: 보정 지도 + 부분 생성형 (학습설계 3-6). 입력은 core/learned_map.build_input이 만든 조각."""
     role = "correction_map"
 
     @abstractmethod
-    def predict(self, rgb: np.ndarray, points: dict[str, tuple[float, float]]) -> dict[str, np.ndarray]: ...
+    def predict(self, rgb: np.ndarray, aux: np.ndarray) -> dict[str, np.ndarray]: ...
+
+    @abstractmethod
+    def inpaint(self, img: np.ndarray, mask: np.ndarray) -> np.ndarray: ...
 
 
 ROLE_TYPES: dict[str, type[Role]] = {

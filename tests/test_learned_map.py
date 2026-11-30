@@ -1,0 +1,198 @@
+"""3-6 앱 연결: 학습 보정 (core/learned_map.py, steps/learned.py)."""
+from types import SimpleNamespace
+
+import cv2
+import numpy as np
+import pytest
+
+from photostory.core import learned_map as LM
+from photostory.core.pipeline import Frame, RenderParams
+from photostory.models.roles import SegmentResult
+from photostory.steps.learned import REPLACES, LearnedMapStep
+
+
+def test_constants_match_training():
+    pytest.importorskip("torch")
+    from training import crop_pairs, dataset, inpaint_data
+    assert (LM.FW, LM.CROP_W, LM.CROP_H, LM.TOP_MARGIN) == (crop_pairs.FW, crop_pairs.CROP_W, crop_pairs.CROP_H,
+                                                             crop_pairs.TOP_MARGIN)
+    assert (LM.MAP_H, LM.MAP_W, LM.N_AUX) == (dataset.H, dataset.W, dataset.N_AUX)
+    assert LM.PART_GROUPS == dataset.PART_GROUPS and LM.LINES == dataset.LINES and LM.MASKS == dataset.MASKS
+    assert (LM.KEEP_PARTS, LM.PART_GROW, LM.MAX_COMP, LM.FILL_GROW) == (
+        inpaint_data.KEEP_PARTS, inpaint_data.PART_GROW, inpaint_data.MAX_COMP, inpaint_data.FILL_GROW)
+
+
+def face_points(cx=500.0, top=300.0, fw=400.0):
+    return {"왼눈_바깥꼭짓점": (cx - 0.35 * fw, top + 0.45 * fw), "오른눈_바깥꼭짓점": (cx + 0.35 * fw, top + 0.45 * fw),
+            "왼볼_입높이": (cx - fw / 2, top + 0.9 * fw), "오른볼_입높이": (cx + fw / 2, top + 0.9 * fw),
+            "이마_위": (cx, top), "왼눈_안쪽꼭짓점": (cx - 0.1 * fw, top + 0.45 * fw),
+            "오른눈_안쪽꼭짓점": (cx + 0.1 * fw, top + 0.45 * fw), "턱끝": (cx, top + 1.3 * fw)}
+
+
+def face_regions(cx=500.0, top=300.0, fw=400.0):
+    t = np.linspace(0, 2 * np.pi, 36, endpoint=False)
+    face = np.stack([cx + fw / 2 * np.cos(t), top + 0.65 * fw + 0.65 * fw * np.sin(t)], 1)
+    eye = lambda x: np.stack([x + 0.08 * fw * np.cos(t[::2]), top + 0.45 * fw + 0.03 * fw * np.sin(t[::2])], 1)  # noqa: E731
+    return {"얼굴윤곽": face.astype(np.float32), "왼눈": eye(cx - 0.22 * fw).astype(np.float32),
+            "오른눈": eye(cx + 0.22 * fw).astype(np.float32),
+            "입술": np.array([[cx - 60, top + 1.0 * fw], [cx + 60, top + 1.0 * fw], [cx, top + 1.08 * fw]], np.float32)}
+
+
+def test_crop_box_and_render_parts_match_training():
+    pytest.importorskip("torch")
+    from training import crop_pairs, dataset
+    pts = face_points()
+    b = LM.crop_box(pts)
+    assert np.allclose((b.s, b.x0, b.y0), crop_pairs.crop_box(pts, 0, 0))
+    regs = {k: b.to_crop(v) for k, v in face_regions().items()}
+    assert np.array_equal(LM.render_parts(regs), dataset.render_parts(regs))
+    img = np.random.default_rng(0).integers(0, 255, (1400, 1000, 3), np.uint8)
+    assert np.array_equal(LM.warp_crop(img, b), crop_pairs.warp_crop(img, b.s, b.x0, b.y0))
+
+
+def fake_seg(img):
+    h, w = img.shape[:2]
+    person = np.zeros((h, w), np.float32)
+    person[h // 6:, w // 6: 5 * w // 6] = 1
+    hair = np.zeros((h, w), np.float32)
+    hair[h // 6: h // 4, w // 4: 3 * w // 4] = 1
+    return SegmentResult(person=person, hair=hair, face_skin=person * 0.5, body_skin=None, clothes=None)
+
+
+def zero_maps():
+    return {"flow": np.zeros((2, LM.MAP_H, LM.MAP_W), np.float32), "alpha": np.zeros((1, LM.MAP_H, LM.MAP_W), np.float32),
+            "gain": np.zeros((3, LM.MAP_H, LM.MAP_W), np.float32), "fill": np.full((1, LM.MAP_H, LM.MAP_W), -9, np.float32)}
+
+
+def setup(img_shape=(1400, 1000)):
+    img = np.random.default_rng(1).integers(40, 220, img_shape + (3,), np.uint8)
+    img = cv2.GaussianBlur(img, (0, 0), 3)
+    pts, regs = face_points(), face_regions()
+    inp = LM.build_input(img, pts, regs, fake_seg)
+    return img, pts, regs, inp
+
+
+def test_build_input_shapes():
+    _, _, _, inp = setup()
+    assert inp.rgb.shape == (LM.MAP_H, LM.MAP_W, 3) and inp.aux.shape == (LM.N_AUX, LM.MAP_H, LM.MAP_W)
+    assert inp.aux[0].max() > 0.9 and inp.masks["person"].max() > 0.9
+
+
+def test_zero_maps_leave_image_unchanged():
+    img, pts, _, inp = setup()
+    stg = LM.part_strengths(inp, {})
+    res = LM.apply_maps(img, inp.box, zero_maps(), stg, 0.3)
+    assert np.abs(res.image.astype(int) - img.astype(int)).max() <= 1
+
+
+def test_gain_and_shift_and_strength():
+    img, pts, _, inp = setup()
+    m = zero_maps()
+    m["gain"][:] = np.log(1.2)
+    stg = LM.part_strengths(inp, {})
+    res = LM.apply_maps(img, inp.box, m, stg, 0.3)
+    cx, cy = 500, 700                     # 사람 영역 안 (얼굴)
+    assert abs(res.image[cy, cx].astype(float).mean() / img[cy, cx].astype(float).mean() - 1.2) < 0.05
+    st0 = LM.part_strengths(inp, {"tone": 0.0, "hair": 0.0})
+    assert np.abs(LM.apply_maps(img, inp.box, m, st0, 0.3).image.astype(int) - img.astype(int)).max() <= 1
+    # 1/2 조각 px로 오른쪽 3px 당김 → 사진에서는 3·2/s px 오른쪽 화소를 가져옴
+    m = zero_maps()
+    m["flow"][0] = 3.0
+    res = LM.apply_maps(img, inp.box, m, stg, 0.3)
+    d = 3 * 2 / inp.box.s
+    want = cv2.remap(img, np.float32([[cx + d]]), np.float32([[cy]]), cv2.INTER_LINEAR)[0, 0]
+    assert np.abs(res.image[cy, cx].astype(int) - want.astype(int)).max() <= 3
+    q = LM.forward_points(np.array([[cx + d, cy]]), inp.box, m, stg)
+    assert np.allclose(q, [[cx, cy]], atol=0.5)
+
+
+def test_eyes_strength_only_changes_eye_area():
+    _, _, regs, inp = setup()
+    a = LM.part_strengths(inp, {"eyes": 0.0})
+    b = LM.part_strengths(inp, {})
+    eye = inp.box.to_crop(regs["왼눈"]).mean(0) * 0.5
+    ex, ey = int(eye[0]), int(eye[1])
+    assert a.flow[ey, ex] < 0.1 and b.flow[ey, ex] > 0.9
+    assert abs(a.flow[ey + 120, ex] - b.flow[ey + 120, ex]) < 1e-3     # 턱 아래는 그대로
+
+
+def test_fill_excludes_eyes_and_inpaints():
+    img, pts, regs, inp = setup()
+    m = zero_maps()
+    eye = inp.box.to_crop(regs["왼눈"]).mean(0) * 0.5
+    ex, ey = int(eye[0]), int(eye[1])
+    m["fill"][0, ey - 3:ey + 3, ex - 3:ex + 3] = 9           # 눈 위 (빠져야 함)
+    m["fill"][0, ey + 60:ey + 66, ex:ex + 6] = 9              # 볼 (채워야 함)
+    stg = LM.part_strengths(inp, {})
+    hole = LM.fill_mask(inp, m, stg)
+    assert not hole[2 * ey, 2 * ex] and hole[2 * (ey + 62), 2 * (ex + 2)]
+    out, n = LM.fill_holes(img, inp.box, hole, lambda x, k: np.full_like(x, 1.0))
+    assert n == 1
+    inv = 1 / inp.box.s
+    fx, fy = int(inp.box.x0 + 2 * (ex + 2) * inv), int(inp.box.y0 + 2 * (ey + 62) * inv)
+    assert out[fy, fx].min() > 240 and np.array_equal(out[10, 10], img[10, 10])
+    assert not LM.fill_mask(inp, m, LM.part_strengths(inp, {"skin": 0.0})).any()
+
+
+class FakeCM:
+    def __init__(self, maps):
+        self.maps = maps
+        self.calls = 0
+
+    def predict(self, rgb, aux):
+        self.calls += 1
+        return self.maps
+
+    def inpaint(self, img, mask):
+        return np.full_like(img, 1.0)
+
+
+class FakeHub:
+    def __init__(self, cm):
+        self.cm = cm
+
+    def get(self, role, expected=None):
+        return self.cm if role == "correction_map" else SimpleNamespace(segment=fake_seg)
+
+
+def test_step_runs_once_per_size_and_moves_masks():
+    img, pts, regs, inp = setup()
+    m = zero_maps()
+    m["flow"][0] = 2.0
+    cm = FakeCM(m)
+    step = LearnedMapStep()
+    step.attach(FakeHub(cm))
+    pm = np.zeros(img.shape[:2], np.float32)
+    pm[500:900, 400:600] = 1
+    frame = Frame(img, dict(pts), pm, None, 1.0, regions=dict(regs))
+    analysis = SimpleNamespace(extra={})
+    params = RenderParams({"map_mode": "learned"})
+    out = step.run(frame.copy(), analysis, params)
+    assert cm.calls == 1 and not np.array_equal(out.image, img)
+    assert out.outputs["learned_map"]["mean_flow_px"] > 0
+    assert out.person_mask[700, 400 - 1] > 0.5           # 사람 마스크도 같이 왼쪽으로 옮겨짐
+    assert out.points["이마_위"][0] < pts["이마_위"][0]
+    step.run(frame.copy(), analysis, RenderParams({"map_mode": "learned", "strength.skin": 0.5}))
+    assert cm.calls == 1                                  # 강도만 바뀌면 모델은 다시 안 돌림
+    same = step.run(frame.copy(), analysis, RenderParams({"map_mode": "rule"}))
+    assert np.array_equal(same.image, img)
+
+
+def test_processor_mode_switch(tmp_path):
+    from photostory.core.processor import Processor
+    from photostory.core.session import Session
+    from photostory.core.specs import SpecRegistry
+    from photostory.models.hub import ModelHub
+    hub = ModelHub(files_dir=tmp_path)
+    proc = Processor(hub, SpecRegistry(tmp_path / "specs"))
+    s = Session()
+    p = proc.params(s)
+    assert p.get("map_mode") == "rule" and "learned_map" in p.disabled and "skin" not in p.disabled
+    s.map_mode = "learned"
+    p = proc.params(s)                                     # 모델 파일이 없음 → 규칙으로
+    assert p.get("map_mode") == "fallback" and "skin" not in p.disabled and "learned_map" not in p.disabled
+    (tmp_path / "correction_map.onnx").write_bytes(b"x")
+    (tmp_path / "inpaint.onnx").write_bytes(b"x")
+    pytest.importorskip("onnxruntime")
+    p = proc.params(s)
+    assert p.get("map_mode") == "learned" and set(REPLACES) <= p.disabled and "learned_map" not in p.disabled

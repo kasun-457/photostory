@@ -13,6 +13,7 @@ from .background import BackgroundStep
 from .glasses import GlassesStep
 from .guides import GuidesStep
 from .hair import HairBrightnessStep, HairTidyStep
+from .learned import LearnedMapStep
 from .level import LevelStep
 from .neck import NeckStep
 from .nose_shadow import NoseShadowStep
@@ -28,6 +29,7 @@ def default_steps() -> list[Step]:
     return [
         LevelStep(),        # 1
         GuidesStep(),       # 2
+        LearnedMapStep(),   # 3-6 학습 보정 (보정 방식이 학습 모델일 때만. 피부·명암·대칭·마무리·목 규칙 단계를 대신함)
         SkinStep(),        # 3·4 (규칙 방식: 액션 '수정-01')
         CatchlightStep(),  # 5 (반사로 뚫린 눈이 한쪽에만 있을 때)
         SharpenStep(),     # 6 (규칙 방식: 액션 '수정-02', 흐릴 때만)

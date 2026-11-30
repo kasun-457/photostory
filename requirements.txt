@@ -6,3 +6,5 @@ PyYAML>=6.0
 mediapipe>=0.10.14
 # RAW 현상 (선택)
 rawpy>=0.21
+# 학습 모델 (학습설계 3-6). 없으면 규칙 방식으로 보정
+onnxruntime>=1.18

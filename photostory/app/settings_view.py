@@ -130,7 +130,13 @@ class SettingsDialog(QDialog):
         frow = QHBoxLayout()
         frow.addWidget(self.font)
         frow.addWidget(fb)
+        self.map_mode = QComboBox()
+        self.map_mode.addItems(["규칙 방식", "학습 모델"])
+        self.map_mode.setCurrentIndex(1 if settings.map_mode == "learned" else 0)
         gf.addRow("모드", self.mode)
+        gf.addRow("보정 방식", self.map_mode)
+        gf.addRow("", QLabel("학습 모델: 피부·명암·대칭·마무리·목을 학습한 보정 지도로 합니다.\n"
+                             "모델 파일이 없으면 규칙 방식으로 보정합니다."))
         gf.addRow("기본 보정 강도 (기본 모드)", self.level)
         gf.addRow("기본 부위별 강도 (전문가 모드)", self.parts)
         gf.addRow("A4 라벨 글꼴", frow)
@@ -252,6 +258,7 @@ class SettingsDialog(QDialog):
     def _save(self) -> None:
         s = self.settings
         s.expert = self.mode.currentIndex() == 1
+        s.map_mode = "learned" if self.map_mode.currentIndex() == 1 else "rule"
         s.default_level = self.level.currentText()
         s.default_parts = dict(self.default_strength.values)
         font = self.font.text().strip()
