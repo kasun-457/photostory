@@ -23,6 +23,7 @@ def _wait(app, cond, timeout=60):
 @pytest.fixture
 def app(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    monkeypatch.setenv("APPDATA", str(tmp_path / "cfg"))      # Windows: 실제 설정 파일을 건드리지 않게
     a = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
     yield a
 
