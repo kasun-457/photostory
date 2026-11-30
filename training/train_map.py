@@ -39,6 +39,11 @@ def masked_mean(x: torch.Tensor, m: torch.Tensor) -> torch.Tensor:
     return (x * m).sum() / m.sum().clamp_min(1.0)
 
 
+def full_flow(flow: torch.Tensor, b: dict) -> torch.Tensor:
+    """v3: 주어진 머리 통째 회전·이동(b['head'])을 더한 유동화. 없으면 그대로."""
+    return flow + b["head"] if "head" in b else flow
+
+
 def losses(pred: dict, b: dict, lam: dict | None = None, ms: int = 1, bg: float = 0.0) -> dict[str, torch.Tensor]:
     """ms: 결과 손실을 1, 1/2, 1/4 … 해상도 몇 단계에서 볼지 (v2: 3). 줄인 해상도에서도 비교하면
     유동화가 크게 틀렸을 때도 기울기가 닿는다 (grid_sample 기울기는 이웃 화소만 봄).
@@ -53,7 +58,7 @@ def losses(pred: dict, b: dict, lam: dict | None = None, ms: int = 1, bg: float 
     pw = torch.tensor(5.0, device=m.device)
     bce = F.binary_cross_entropy_with_logits(pred["fill"], b["fill"], pos_weight=pw, reduction="none")
     out["fill"] = masked_mean(bce, m)
-    rec = apply_maps(b["rgb"], b["s1"], pred["flow"], b["affine"], pred["gain"], pred["alpha"])
+    rec = apply_maps(b["rgb"], b["s1"], full_flow(pred["flow"], b), b["affine"], pred["gain"], pred["alpha"])
     rm = m * (1 - b["fill"])
     rl = []
     for i in range(ms):
@@ -85,8 +90,8 @@ def evaluate(net, loader, device, max_batches: int = 0) -> dict[str, float]:
         err = lambda x: float(masked_mean((x - b["ret"]).abs().mean(1, keepdim=True), m)) * 255  # noqa: E731
         vals = {k: float(v) for k, v in ls.items()}
         vals["err_raw"] = err(b["rgb"])
-        vals["err_target"] = err(apply_maps(b["rgb"], b["s1"], b["flow"], b["affine"], b["gain"], b["alpha"]))
-        vals["err_pred"] = err(apply_maps(b["rgb"], b["s1"], pred["flow"], b["affine"], pred["gain"], pred["alpha"]))
+        vals["err_target"] = err(apply_maps(b["rgb"], b["s1"], full_flow(b["flow"], b), b["affine"], b["gain"], b["alpha"]))
+        vals["err_pred"] = err(apply_maps(b["rgb"], b["s1"], full_flow(pred["flow"], b), b["affine"], pred["gain"], pred["alpha"]))
         for k, v in vals.items():
             acc[k] = acc.get(k, 0.0) + v
         n += 1
@@ -105,7 +110,7 @@ def save_previews(net, ds: MapDataset, keys: list[str], device, path: Path) -> N
         with torch.autocast("cuda", dtype=torch.bfloat16, enabled=device == "cuda"):
             p = net(b["rgb"], b["aux"])
         p = {n: v.float() for n, v in p.items()}
-        rec = apply_maps(b["rgb"], b["s1"], p["flow"], b["affine"], p["gain"], p["alpha"])
+        rec = apply_maps(b["rgb"], b["s1"], full_flow(p["flow"], b), b["affine"], p["gain"], p["alpha"])
         img = lambda t: (t[0].permute(1, 2, 0).clamp(0, 1).cpu().numpy() * 255).astype(np.uint8)  # noqa: E731
         def cmap(t, vmax):
             g = (t[0, 0].clamp(0, vmax) / vmax * 255).byte().cpu().numpy()
@@ -132,6 +137,8 @@ def main(argv=None) -> int:
     ap.add_argument("--flow-w", type=float, default=LAMBDA["flow"], help="유동화 지도 손실 무게 (v1 0.1)")
     ap.add_argument("--ms-recon", type=int, default=1, help="결과 손실 해상도 단계 수 (v1 1)")
     ap.add_argument("--bg-flow-w", type=float, default=0.0, help="사람 밖 유동화를 0으로 (v1 0)")
+    ap.add_argument("--head-given", action="store_true",
+                    help="v3: 머리 통째 회전·이동(head_labels.npz)을 배치처럼 주어진 것으로 (정답 유동화에서 뺌)")
     ap.add_argument("--init", type=Path, default=None, help="처음 값으로 쓸 다른 학습의 .pt (이어 하기가 아닐 때)")
     ap.add_argument("--resume", action="store_true")
     ap.add_argument("--seed", type=int, default=0)
@@ -152,8 +159,13 @@ def main(argv=None) -> int:
         train_keys, val_keys = train_keys[:-cut], train_keys[-cut:]
         print(f"검증 짝이 아직 적어서 학습 쪽 {cut}쌍을 검증으로 씀", flush=True)
     print(f"학습 {len(train_keys)} / 검증 {len(val_keys)}", flush=True)
-    tr = MapDataset(work, train_keys, augment=True)
-    va = MapDataset(work, val_keys)
+    head = None
+    if a.head_given:
+        from .head_transform import load_rigid
+        head = load_rigid(work)
+        print(f"머리 통째 회전·이동을 주어진 것으로 ({len(head)}쌍)", flush=True)
+    tr = MapDataset(work, train_keys, augment=True, head=head)
+    va = MapDataset(work, val_keys, head=head)
     tl = DataLoader(tr, a.batch, shuffle=True, num_workers=a.workers, pin_memory=True, drop_last=True,
                     persistent_workers=a.workers > 0)
     vl = DataLoader(va, a.batch, shuffle=False, num_workers=a.workers, pin_memory=True)

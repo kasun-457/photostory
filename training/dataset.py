@@ -72,8 +72,9 @@ def flip_affine(A: np.ndarray, w: int) -> np.ndarray:
 
 
 class MapDataset(Dataset):
-    def __init__(self, work: Path, keys: list[str], augment: bool = False):
-        self.work, self.keys, self.augment = Path(work), keys, augment
+    def __init__(self, work: Path, keys: list[str], augment: bool = False, head: dict | None = None):
+        """head: head_transform.load_rigid 결과 (v3). 주면 머리 통째 회전·이동을 정답 유동화에서 빼고 'head'로 따로 준다."""
+        self.work, self.keys, self.augment, self.head = Path(work), keys, augment, head
 
     def __len__(self):
         return len(self.keys)
@@ -105,10 +106,17 @@ class MapDataset(Dataset):
                  flow=flow, alpha=t["alpha"].astype(np.float32) / 255,
                  gain=t["gain"].astype(np.float32), fill=fill,
                  region=t["region"].astype(np.float32) / 255)
+        if self.head is not None:
+            from .head_transform import rigid_field
+            e = self.head.get(key)
+            d["head"] = rigid_field(e, H, W) if e is not None else np.zeros((H, W, 2), np.float32)
+            d["flow"] = d["flow"] - d["head"]
         if flip:
             for k in d:
                 d[k] = d[k][:, ::-1]
             d["flow"] = d["flow"] * np.array([-1, 1], np.float32)
+            if "head" in d:
+                d["head"] = d["head"] * np.array([-1, 1], np.float32)
             aux = aux[:, :, ::-1]
             A = flip_affine(A, W)
         out = {k: torch.from_numpy(np.ascontiguousarray(v.transpose(2, 0, 1) if v.ndim == 3 else v[None]))
