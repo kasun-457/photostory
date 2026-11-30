@@ -338,40 +338,55 @@ def fill_mask(inp: MapInput, maps: dict, stg: Strengths) -> np.ndarray:
 
 
 def patch_origins(hole: np.ndarray, patch: int = PATCH, margin: int = 16) -> list[tuple[int, int]]:
-    """구멍 덩어리마다 덮는 patch×patch 조각의 왼쪽 위 (조각 px). 큰 덩어리는 겹쳐서 여러 장."""
+    """구멍을 모두 덮는 patch×patch 조각들의 왼쪽 위 (조각 px). 가까운 구멍은 한 조각에 함께 넣고
+    (이미 고른 조각 안쪽(margin)에 들어가면 새로 만들지 않음), 큰 덩어리는 겹쳐서 여러 장."""
     n, lab, st, _ = cv2.connectedComponentsWithStats(hole.astype(np.uint8), connectivity=8)
     h, w = hole.shape
-    out = []
+    out: list[tuple[int, int]] = []
     step = patch - 2 * margin
-    for i in range(1, n):
-        x, y, bw, bh = st[i, :4]
-        nx, ny = max(1, -(-(bw) // step)), max(1, -(-(bh) // step))
+
+    def covered(x, y, bw, bh):
+        return any(ox + margin <= x and oy + margin <= y and x + bw <= ox + patch - margin
+                   and y + bh <= oy + patch - margin for ox, oy in out)
+
+    for i in np.argsort(-st[1:, cv2.CC_STAT_AREA]) + 1:          # 큰 덩어리부터
+        x, y, bw, bh = (int(v) for v in st[i, :4])
+        if covered(x, y, bw, bh):
+            continue
+        nx, ny = max(1, -(-bw // step)), max(1, -(-bh // step))
         for j in range(ny):
             for k in range(nx):
                 cx = x + (k + 0.5) * bw / nx
                 cy = y + (j + 0.5) * bh / ny
-                out.append((int(np.clip(round(cx - patch / 2), 0, w - patch)),
-                            int(np.clip(round(cy - patch / 2), 0, h - patch))))
-    return sorted(set(out))
+                o = (int(np.clip(round(cx - patch / 2), 0, w - patch)), int(np.clip(round(cy - patch / 2), 0, h - patch)))
+                if o not in out:
+                    out.append(o)
+    return out
 
 
 def fill_holes(image: np.ndarray, box: CropBox, hole: np.ndarray,
-               inpaint: Callable[[np.ndarray, np.ndarray], np.ndarray], batch: int = 8) -> tuple[np.ndarray, int]:
-    """image: 지도를 적용한 사진 (uint8). hole: 조각 해상도 bool. 조각에서 채운 뒤 사진 해상도로 되돌려 구멍 자리에만 섞는다."""
+               inpaint: Callable[[np.ndarray, np.ndarray], np.ndarray], batch: int = 8,
+               cache: dict | None = None) -> tuple[np.ndarray, int]:
+    """image: 지도를 적용한 사진 (uint8). hole: 조각 해상도 bool. 조각에서 채운 뒤 사진 해상도로 되돌려 구멍 자리에만 섞는다.
+    cache: 조각 위치 → 모델 출력. 주면 있는 것은 다시 계산하지 않는다 (모양 강도만 바꿨을 때 빠르게)."""
     origins = patch_origins(hole)
     if not origins:
         return image, 0
     crop = warp_crop(image, box).astype(np.float32) / 255
     filled = crop.copy()
     hm = hole.astype(np.float32)
-    for i in range(0, len(origins), batch):
-        chunk = origins[i:i + batch]
-        img = np.stack([filled[y:y + PATCH, x:x + PATCH].transpose(2, 0, 1) for x, y in chunk])
+    cache = {} if cache is None else cache
+    todo = [o for o in origins if o not in cache]
+    for i in range(0, len(todo), batch):
+        chunk = todo[i:i + batch]
+        img = np.stack([crop[y:y + PATCH, x:x + PATCH].transpose(2, 0, 1) for x, y in chunk])
         msk = np.stack([hm[y:y + PATCH, x:x + PATCH][None] for x, y in chunk])
-        out = inpaint(img.astype(np.float32), msk.astype(np.float32))
-        for (x, y), o, m in zip(chunk, out, msk):
-            sl = np.s_[y:y + PATCH, x:x + PATCH]
-            filled[sl] = filled[sl] * (1 - m[0][..., None]) + o.transpose(1, 2, 0) * m[0][..., None]
+        for o, r in zip(chunk, inpaint(img.astype(np.float32), msk.astype(np.float32))):
+            cache[o] = r
+    for x, y in origins:
+        o, m = cache[(x, y)], hm[y:y + PATCH, x:x + PATCH, None]
+        sl = np.s_[y:y + PATCH, x:x + PATCH]
+        filled[sl] = filled[sl] * (1 - m) + o.transpose(1, 2, 0) * m
     # 사진 해상도로: 구멍이 있는 곳 둘레만
     ys, xs = np.nonzero(hole)
     inv = 1 / box.s

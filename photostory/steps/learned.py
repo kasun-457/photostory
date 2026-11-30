@@ -86,8 +86,11 @@ class LearnedMapStep(Step):
         n_fill = 0
         hole = LM.fill_mask(inp, maps, stg)
         if hole.any():
+            # 채운 조각은 색에 영향을 주는 강도(피부·명암·머리카락)가 같으면 다시 쓴다 → 눈·턱 같은 모양 강도만 바꿀 때 빠름
+            pk = (key, hash(np.packbits(hole).tobytes()), round(st["skin"], 2), round(st["tone"], 2), round(st["hair"], 2))
+            pc = cache.setdefault(("patches",) + pk, {}) if len(cache) < 64 else {}
             try:
-                frame.image, n_fill = LM.fill_holes(frame.image, inp.box, hole, cm.inpaint)
+                frame.image, n_fill = LM.fill_holes(frame.image, inp.box, hole, cm.inpaint, cache=pc)
             except Exception as e:
                 log.exception("부분 채우기 실패")
                 frame.notes.append(f"학습 보정: 부분 채우기를 건너뜀 ({type(e).__name__})")
