@@ -166,30 +166,69 @@ def _jaw_neck_bend(mask, cx, y_from, y_to, start_l, start_r, fw) -> tuple[float,
         yy, pp = ys[ok].astype(np.float64), prof[ok]
         if yy.size < 10:
             return None
-        best, best_k = None, None
-        for k in range(4, yy.size - 4):
-            e = 0.0
-            for seg_y, seg_p in ((yy[:k], pp[:k]), (yy[k:], pp[k:])):
-                c = np.polyfit(seg_y, seg_p, 1)
-                e += float(((np.polyval(c, seg_y) - seg_p) ** 2).sum())
-            if best is None or e < best:
-                best, best_k = e, k
-        a1, b1 = np.polyfit(yy[:best_k], pp[:best_k], 1)
-        a2, b2 = np.polyfit(yy[best_k:], pp[best_k:], 1)
-        if not (a1 < -0.15 and abs(a2) < abs(a1) * 0.6):      # 턱은 빠르게 좁아지고 목은 거의 세로
+        hit = _fit_jaw_neck(yy, pp, fw)
+        # 깃이 벌어진 셔츠: 목 아래에서 옷깃(V)이 목 피부를 다시 좁혀 윤곽이 '턱 → 목 → 옷깃' 세 토막이 된다.
+        # 전체로 두 직선이 맞지 않거나 '목' 직선이 비스듬하면(옷깃이 섞임), 아래쪽을 조금씩 잘라 옷깃 부분을
+        # 빼고 세로인 목을 찾는다. 못 찾으면 전체로 맞춘 결과를 그대로 쓴다.
+        if hit is None or abs(hit[2]) > NECK_SLOPE:
+            end = yy.size
+            while end > 12:
+                end -= max(1, yy.size // 20)
+                trimmed = _fit_jaw_neck(yy[:end], pp[:end], fw, min_neck=0.08 * fw, neck_slope=NECK_SLOPE)
+                if trimmed is not None:
+                    hit = trimmed
+                    break
+        if hit is None:
             return None
-        # 턱은 곡선이라 두 직선의 교점은 실제보다 위로 잡힌다. 목 아래쪽으로 목 직선을 다시 맞추고,
-        # 아래에서 위로 올라가며 윤곽이 목 직선에서 벗어나기 직전 행을 꺾임점으로 한다.
-        lo = best_k + (yy.size - best_k) * 3 // 10
-        if yy.size - lo >= 4:
-            a2, b2 = np.polyfit(yy[lo:], pp[lo:], 1)
-        tol = max(2.0, 0.012 * fw)
-        j = yy.size - 1
-        while j - 1 >= 0 and abs(pp[j - 1] - (a2 * yy[j - 1] + b2)) <= tol:
-            j -= 1
-        res.append((float(a2 * yy[j] + b2), float(yy[j])))
+        res.append(hit[:2])
     (dl, yl), (dr, yr) = res
     return cx - dl, cx + dr, max(yl, yr)
+
+
+NECK_SLOPE = 0.12    # 목 옆선은 거의 세로 (행당 0.12px 이하). 이보다 비스듬하면 옷깃이 섞였다고 본다
+
+
+def _fit_jaw_neck(yy, pp, fw, min_neck: float = 0.0,
+                  neck_slope: float | None = None) -> tuple[float, float, float] | None:
+    """한쪽 윤곽(중심선에서의 거리 pp, 행 yy)을 턱·목 두 직선으로 나눠 꺾임점 (거리, y, 목 기울기).
+    맞지 않으면 None.
+
+    min_neck: 목 직선이 최소 이만큼(세로 px) 이어져야 함 (잘라 낸 윤곽에서 짧은 꼬리를 목으로 보지 않게).
+    neck_slope: 주면 목 직선 기울기가 이보다 작아야 함 (옷깃의 비스듬한 선이 목에 섞이지 않게).
+    """
+    if yy.size < 10:
+        return None
+    best, best_k = None, None
+    for k in range(4, yy.size - 4):
+        if yy[-1] - yy[k] < min_neck:
+            break
+        e = 0.0
+        for seg_y, seg_p in ((yy[:k], pp[:k]), (yy[k:], pp[k:])):
+            c = np.polyfit(seg_y, seg_p, 1)
+            e += float(((np.polyval(c, seg_y) - seg_p) ** 2).sum())
+        if best is None or e < best:
+            best, best_k = e, k
+    if best_k is None:
+        return None
+    a1, b1 = np.polyfit(yy[:best_k], pp[:best_k], 1)
+    a2, b2 = np.polyfit(yy[best_k:], pp[best_k:], 1)
+    if not (a1 < -0.15 and abs(a2) < abs(a1) * 0.6):      # 턱은 빠르게 좁아지고 목은 거의 세로
+        return None
+    slope = float(a2)
+    if neck_slope is not None and abs(slope) > neck_slope:
+        return None
+    # 턱은 곡선이라 두 직선의 교점은 실제보다 위로 잡힌다. 목 아래쪽으로 목 직선을 다시 맞추고,
+    # 아래에서 위로 올라가며 윤곽이 목 직선에서 벗어나기 직전 행을 꺾임점으로 한다.
+    lo = best_k + (yy.size - best_k) * 3 // 10
+    if yy.size - lo >= 4:
+        a2, b2 = np.polyfit(yy[lo:], pp[lo:], 1)
+    tol = max(2.0, 0.012 * fw)
+    j = yy.size - 1
+    while j - 1 >= 0 and abs(pp[j - 1] - (a2 * yy[j - 1] + b2)) <= tol:
+        j -= 1
+    if yy[-1] - yy[j] < min_neck:      # 목 직선에 실제로 붙은 구간이 짧음 = 아래 끝이 목이 아님 (옷깃 등)
+        return None
+    return float(a2 * yy[j] + b2), float(yy[j]), slope
 
 
 def _head_width(mask, cx, y0, y1) -> tuple[float, float] | None:

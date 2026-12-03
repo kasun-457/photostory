@@ -89,3 +89,25 @@ def test_pipeline_reruns_only_changed_steps():
     r = pipe.render(RenderParams({"x": 1, "y": 2}), preview=True)
     assert (a.calls, b.calls, c.calls) == (1, 2, 2)  # a 결과는 캐시에서
     assert r.frame.outputs == {"a": True, "b": 1, "c": 2}
+
+
+def test_jaw_neck_bend_with_open_collar():
+    """턱 → 목(세로) → 벌어진 옷깃(다시 좁아짐) 세 토막 윤곽에서도 턱·목 꺾임을 목 위 끝에서 찾는다."""
+    import numpy as np
+    from photostory.core.measure.template import _jaw_neck_bend
+    h, w, cx, fw = 600, 600, 300.0, 250.0
+    mask = np.zeros((h, w), np.float32)
+    for y in range(h):
+        if y < 200:
+            half = 120.0                              # 볼
+        elif y < 240:
+            half = 120.0 - (y - 200) * 0.9            # 턱: 빠르게 좁아짐 → 84
+        elif y < 300:
+            half = 84.0                               # 목: 세로
+        else:
+            half = max(10.0, 84.0 - (y - 300) * 0.5)  # 옷깃 V: 다시 좁아짐
+        mask[y, int(cx - half):int(cx + half) + 1] = 1
+    res = _jaw_neck_bend(mask, cx, 180, 380, cx - 100, cx + 100, fw)
+    assert res is not None
+    xl, xr, y = res
+    assert 236 <= y <= 260 and abs((cx - xl) - 84) <= 3 and abs((xr - cx) - 84) <= 3
