@@ -366,9 +366,11 @@ def patch_origins(hole: np.ndarray, patch: int = PATCH, margin: int = 16) -> lis
 
 def fill_holes(image: np.ndarray, box: CropBox, hole: np.ndarray,
                inpaint: Callable[[np.ndarray, np.ndarray], np.ndarray], batch: int = 8,
-               cache: dict | None = None) -> tuple[np.ndarray, int]:
+               cache: dict | None = None, skin: np.ndarray | None = None,
+               texture: bool = True) -> tuple[np.ndarray, int]:
     """image: 지도를 적용한 사진 (uint8). hole: 조각 해상도 bool. 조각에서 채운 뒤 사진 해상도로 되돌려 구멍 자리에만 섞는다.
-    cache: 조각 위치 → 모델 출력. 주면 있는 것은 다시 계산하지 않는다 (모양 강도만 바꿨을 때 빠르게)."""
+    cache: 조각 위치 → 모델 출력. 주면 있는 것은 다시 계산하지 않는다 (모양 강도만 바꿨을 때 빠르게).
+    texture: 사진 해상도에서 옆 피부의 결을 얹는다 (_texture). skin: 사진 해상도 피부 마스크 (결 가져올 곳 고르기)."""
     origins = patch_origins(hole)
     if not origins:
         return image, 0
@@ -403,6 +405,52 @@ def fill_holes(image: np.ndarray, box: CropBox, hole: np.ndarray,
     f = cv2.remap(filled, U, V, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE) * 255
     out = image.copy()
     reg = out[fy0:fy1, fx0:fx1].astype(np.float32)
+    if texture:
+        f = f + _texture(image, (fx0, fy0, fx1, fy1), m[..., 0], max(1.0, 0.75 * inv), skin)
     out[fy0:fy1, fx0:fx1] = np.clip(reg * (1 - m) + f * m + 0.5, 0, 255).astype(np.uint8)
     n = cv2.connectedComponents(hole.astype(np.uint8))[0] - 1
     return out, n
+
+
+TEX_DIRS = ((1, 0), (-1, 0), (1, 1), (-1, 1), (1, -1), (-1, -1), (0, 1), (0, -1))   # 같은 높이 옆 피부부터
+
+
+def _texture(image: np.ndarray, rect, m: np.ndarray, sigma: float, skin: np.ndarray | None) -> np.ndarray:
+    """메운 자리의 피부 결 (복구 브러시처럼): 채우기는 조각 해상도라 원본 해상도에서는 결이 없다.
+    구멍마다 가까운 구멍 아닌 곳(피부/머리카락 여부가 같은 곳)의 고주파를 가져와 얹는다. 반환: rect 크기 float (h,w,3)."""
+    fx0, fy0, fx1, fy1 = rect
+    H, W = image.shape[:2]
+    tex = np.zeros((fy1 - fy0, fx1 - fx0, 3), np.float32)
+    hole = (m > 0.05).astype(np.uint8)
+    n, lab, st, _ = cv2.connectedComponentsWithStats(hole, connectivity=8)
+    pad = int(3 * sigma) + 2
+    for i in range(1, n):
+        x, y, bw, bh = (int(v) for v in st[i, :4])
+        ax, ay = fx0 + x, fy0 + y
+        sel = lab[y:y + bh, x:x + bw] == i
+        want = float(skin[ay:ay + bh, ax:ax + bw][sel].mean()) if skin is not None else 0.0
+        best = None
+        for mult in (1.2, 1.8, 2.6):
+            d = int(mult * max(bw, bh)) + 6
+            for ux, uy in TEX_DIRS:
+                sx, sy = ax + ux * d, ay + uy * d
+                if sx - pad < 0 or sy - pad < 0 or sx + bw + pad > W or sy + bh + pad > H:
+                    continue
+                # 구멍과 겹치면 안 됨 (구멍은 모두 rect 안에 있다)
+                ox0, oy0 = max(sx, fx0), max(sy, fy0)
+                ox1, oy1 = min(sx + bw, fx1), min(sy + bh, fy1)
+                if ox1 > ox0 and oy1 > oy0 and hole[oy0 - fy0:oy1 - fy0, ox0 - fx0:ox1 - fx0].any():
+                    continue
+                if skin is not None and abs(float(skin[sy:sy + bh, sx:sx + bw][sel].mean()) - want) > 0.25:
+                    continue
+                best = (sx, sy)
+                break
+            if best:
+                break
+        if best is None:
+            continue
+        sx, sy = best
+        src = image[sy - pad:sy + bh + pad, sx - pad:sx + bw + pad].astype(np.float32)
+        hp = (src - cv2.GaussianBlur(src, (0, 0), sigma))[pad:-pad, pad:-pad]
+        tex[y:y + bh, x:x + bw][sel] += hp[sel]
+    return tex

@@ -196,3 +196,23 @@ def test_processor_mode_switch(tmp_path):
     pytest.importorskip("onnxruntime")
     p = proc.params(s)
     assert p.get("map_mode") == "learned" and set(REPLACES) <= p.disabled and "learned_map" not in p.disabled
+
+
+def test_symmetry_overshoot_is_clamped(monkeypatch):
+    """학습 보정이 코를 중심선 반대쪽으로 넘겨 옮기면, 코 강도를 0을 지나는 지점까지 줄여 다시 적용한다."""
+    import photostory.steps.learned as L
+    img, pts, regs, inp = setup()
+    cx = pts["이마_위"][0]
+    pts = dict(pts, 코밑=(cx + 12.0, 625.0))                      # 원래 오른쪽으로 12px 어긋남
+    regs = dict(regs, 코아래=np.array([[cx - 30, 600], [cx + 50, 600], [cx + 50, 650], [cx - 30, 650]], np.float32))
+    monkeypatch.setattr(L, "measure_template", lambda f, g: SimpleNamespace(center_x=cx, get=lambda i: None))
+    m = zero_maps()
+    m["flow"][0] = 36.0 * inp.box.s / 2         # 코 부위가 왼쪽으로 36px → -24px (넘침)
+    step = LearnedMapStep()
+    step.attach(FakeHub(FakeCM(m)))
+    frame = Frame(img, pts, None, None, 1.0, regions=regs)
+    only_nose = {f"strength.{k}": 0.0 for k in L.PART_KEYS if k != "nose"}
+    out = step.run(frame.copy(), SimpleNamespace(extra={}), RenderParams({"map_mode": "learned", **only_nose}))
+    sym = out.outputs["symmetry"]
+    assert sym["before"]["코"] == pytest.approx(12, abs=0.1)
+    assert abs(sym["after"]["코"]) < 2 and any("코" in s for s in sym["moved"])

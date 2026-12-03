@@ -29,7 +29,11 @@ class LearnedCorrectionMap(CorrectionMap):
                 raise FileNotFoundError(f"모델 파일이 없습니다: {inp.name}")
             so = ort.SessionOptions()
             so.log_severity_level = 3
+            # GPU: onnxruntime-directml이 깔려 있으면 DirectML (그래픽카드 종류 상관없음), 아니면 CPU
             prov = [p for p in ("DmlExecutionProvider", "CPUExecutionProvider") if p in ort.get_available_providers()]
+            if "DmlExecutionProvider" in prov:
+                so.enable_mem_pattern = False                       # DirectML이 요구함
+                so.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
             self._map = ort.InferenceSession(str(path), so, providers=prov)
             self._inp = ort.InferenceSession(str(inp), so, providers=prov)
 
