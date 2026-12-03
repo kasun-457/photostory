@@ -94,11 +94,22 @@ def flip_affine(A: np.ndarray, w: int) -> np.ndarray:
     return (F @ A3 @ F)[:2]
 
 
+def psd_keys(work: Path) -> list[str]:
+    """수정과정.psd에서 칠한 곳을 뽑은 짝 (psd_paint.csv 상태 ok)."""
+    p = Path(work) / "psd_paint.csv"
+    if not p.exists():
+        return []
+    with open(p, newline="", encoding="utf-8-sig") as fh:
+        return [r["key"] for r in csv.DictReader(fh) if r["status"] == "ok"]
+
+
 class MapDataset(Dataset):
-    def __init__(self, work: Path, keys: list[str], augment: bool = False, head: dict | None = None):
+    def __init__(self, work: Path, keys: list[str], augment: bool = False, head: dict | None = None,
+                 psd_fill: bool = False):
         """head: head_transform.load_rigid 결과 (v3). 주면 머리 통째 회전·이동을 정답 유동화에서 빼고 'head'로 따로 준다."""
         self.work, self.keys, self.augment, self.head = Path(work), keys, augment, head
         self.years = load_years(work)
+        self.psd_fill = psd_fill      # v4 메움: 정답을 수정과정.psd에서 뽑은 칠한 곳으로 (fill_psd)
 
     def __len__(self):
         return len(self.keys)
@@ -130,6 +141,9 @@ class MapDataset(Dataset):
                  flow=flow, alpha=t["alpha"].astype(np.float32) / 255,
                  gain=t["gain"].astype(np.float32), fill=fill,
                  region=t["region"].astype(np.float32) / 255)
+        if self.psd_fill:
+            with np.load(self.work / "psd_paint" / f"{key}.npz") as pp:
+                d["fill_psd"] = pp["paint"].reshape(H, 2, W, 2).max(axis=(1, 3)).astype(np.float32) / 255
         if self.head is not None:
             from .head_transform import rigid_field
             e = self.head.get(key)

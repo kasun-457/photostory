@@ -110,6 +110,8 @@ def main(argv=None) -> int:
     ap.add_argument("--val-items", type=int, default=400)
     ap.add_argument("--max-comp", type=int, default=6000, help="이보다 큰 메움 덩어리는 버림 (0 = 모두, inp1)")
     ap.add_argument("--fill-parts", action="store_true", help="눈·눈썹·입술도 구멍으로 (inp1과 같게)")
+    ap.add_argument("--psd-holes", action="store_true", help="수정과정.psd 짝만, 구멍을 칠한 곳(psd_paint)으로")
+    ap.add_argument("--init", type=Path, default=None, help="처음 값으로 쓸 다른 학습의 .pt (생성기·판별기)")
     ap.add_argument("--resume", action="store_true")
     ap.add_argument("--seed", type=int, default=0)
     a = ap.parse_args(argv)
@@ -123,14 +125,20 @@ def main(argv=None) -> int:
     torch.manual_seed(a.seed)
     device = "cuda" if torch.cuda.is_available() else "cpu"
 
-    tk = keys_with_fill(work, list_items(work, "train"))
-    vk = keys_with_fill(work, list_items(work, "val"))
+    if a.psd_holes:
+        from .dataset import psd_keys
+        pk = set(psd_keys(work))
+        tk = [k for k in list_items(work, "train") if k in pk]
+        vk = [k for k in list_items(work, "val") if k in pk]
+    else:
+        tk = keys_with_fill(work, list_items(work, "train"))
+        vk = keys_with_fill(work, list_items(work, "val"))
     if len(vk) < 20:
         cut = max(20, len(tk) // 20)
         tk, vk = tk[:-cut], tk[-cut:]
     vk = vk[:a.val_items]
     print(f"학습 {len(tk)} / 검증 {len(vk)}", flush=True)
-    hole = dict(keep_parts=not a.fill_parts, max_comp=a.max_comp)
+    hole = dict(keep_parts=not a.fill_parts, max_comp=a.max_comp, psd=a.psd_holes)
     tr = InpaintDataset(work, tk, a.patch, augment=True, **hole)
     va = InpaintDataset(work, vk, a.patch, fixed_seed=1, **hole)
     tl = DataLoader(tr, a.batch, shuffle=True, num_workers=a.workers, pin_memory=True, drop_last=True,
@@ -145,6 +153,11 @@ def main(argv=None) -> int:
         opt, lambda s: min(1.0, (s + 1) / max(warm, 1)) * 0.5 * (1 + math.cos(math.pi * min(s, a.steps) / a.steps)))
     step, best = 0, float("inf")
     base_path = run / "baseline.txt"
+    if a.init and not (a.resume and (run / "last.pt").exists()):
+        ck = torch.load(a.init, map_location=device, weights_only=False)
+        net.load_state_dict(ck["model"])
+        disc.load_state_dict(ck["disc"])
+        print(f"처음 값: {a.init}", flush=True)
     if a.resume and (run / "last.pt").exists():
         ck = torch.load(run / "last.pt", map_location=device)
         net.load_state_dict(ck["model"])
@@ -160,6 +173,8 @@ def main(argv=None) -> int:
         base = baseline(va)
         base_path.write_text(f"{base:.4f}")
     print(f"고전 채우기(TELEA) 구멍 오차 {base:.2f}", flush=True)
+    if a.init and step == 0:
+        print(f"  처음 값의 구멍 오차 {evaluate(net, vl, device, base)['err_pred']:.2f}", flush=True)
 
     log_path = run / "log.csv"
     log_new = not log_path.exists()

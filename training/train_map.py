@@ -58,7 +58,8 @@ def losses(pred: dict, b: dict, lam: dict | None = None, ms: int = 1, bg: float 
     g = F.avg_pool2d(pred["gain"], 2)
     out["gain"] = masked_mean((g - b["gain"]).abs().mean(1, keepdim=True), F.avg_pool2d(m, 2))
     pw = torch.tensor(5.0, device=m.device)
-    bce = F.binary_cross_entropy_with_logits(pred["fill"], b["fill"], pos_weight=pw, reduction="none")
+    ft = b["fill_psd"] if "fill_psd" in b else b["fill"]
+    bce = F.binary_cross_entropy_with_logits(pred["fill"], ft, pos_weight=pw, reduction="none")
     out["fill"] = masked_mean(bce, m)
     rec = apply_maps(b["rgb"], b["s1"], full_flow(pred["flow"], b), b["affine"], pred["gain"], pred["alpha"])
     rm = m * (1 - b["fill"])
@@ -155,6 +156,8 @@ def main(argv=None) -> int:
     ap.add_argument("--attn", type=int, default=2, help="가운데 주의 층 수 (v1 2)")
     ap.add_argument("--year", action="store_true", help="v4: 보정한 해를 입력으로")
     ap.add_argument("--face-w", type=float, default=0.0, help="v4: 결과 손실 얼굴 무게 더하기 (v1 0)")
+    ap.add_argument("--psd-fill", action="store_true",
+                    help="v4 메움: 수정과정.psd 짝만, 메움 정답을 칠한 곳(psd_paint)으로, 마지막 층(head)만 학습")
     ap.add_argument("--drop-bad", action="store_true", help="v4: 정답 지도로도 설명 안 되는 짝(위 2%%) 학습에서 뺌")
     a = ap.parse_args(argv)
     if hasattr(sys.stdout, "reconfigure"):
@@ -178,6 +181,10 @@ def main(argv=None) -> int:
         n0 = len(train_keys)
         train_keys = [k for k in train_keys if k not in bad]
         print(f"설명 안 되는 짝 {n0 - len(train_keys)}개 뺌", flush=True)
+    if a.psd_fill:
+        from .dataset import psd_keys
+        pk = set(psd_keys(work))
+        train_keys, val_keys = [k for k in train_keys if k in pk], [k for k in val_keys if k in pk]
     if a.subset:
         train_keys = train_keys[::max(1, len(train_keys) // a.subset)][:a.subset]
     if a.val_train:
@@ -188,8 +195,8 @@ def main(argv=None) -> int:
         from .head_transform import load_rigid
         head = load_rigid(work)
         print(f"머리 통째 회전·이동을 주어진 것으로 ({len(head)}쌍)", flush=True)
-    tr = MapDataset(work, train_keys, augment=True, head=head)
-    va = MapDataset(work, val_keys, head=head)
+    tr = MapDataset(work, train_keys, augment=True, head=head, psd_fill=a.psd_fill)
+    va = MapDataset(work, val_keys, head=head, psd_fill=a.psd_fill)
     tl = DataLoader(tr, a.batch, shuffle=True, num_workers=a.workers, pin_memory=True, drop_last=True,
                     persistent_workers=a.workers > 0)
     vl = DataLoader(va, a.batch, shuffle=False, num_workers=a.workers, pin_memory=True)
@@ -200,7 +207,13 @@ def main(argv=None) -> int:
     if a.init and not (a.resume and (run / "last.pt").exists()):
         net.load_state_dict(torch.load(a.init, map_location=device)["model"])
         print(f"처음 값: {a.init}", flush=True)
-    opt = torch.optim.AdamW(net.parameters(), a.lr, weight_decay=1e-4)
+    if a.psd_fill:            # 메움 출력만 배운다: 마지막 층만 풀고, 손실도 메움만 (다른 출력 줄은 기울기 0, 감쇠 0)
+        for n_, p_ in net.named_parameters():
+            p_.requires_grad = n_.startswith("head.")
+        lam = {k: (1.0 if k == "fill" else 0.0) for k in LAMBDA}
+        opt = torch.optim.AdamW([p_ for p_ in net.parameters() if p_.requires_grad], a.lr, weight_decay=0.0)
+    else:
+        opt = torch.optim.AdamW(net.parameters(), a.lr, weight_decay=1e-4)
     warm = min(1000, a.steps // 10)
     sched = torch.optim.lr_scheduler.LambdaLR(
         opt, lambda s: min(1.0, (s + 1) / max(warm, 1)) * 0.5 * (1 + math.cos(math.pi * min(s, a.steps) / a.steps)))
@@ -213,6 +226,7 @@ def main(argv=None) -> int:
         step, best = ck["step"], ck.get("best", best)
         print(f"이어서: {step}걸음부터", flush=True)
 
+    crit = "fill" if a.psd_fill else "err_pred"     # 가장 좋은 것 고르는 기준
     log_path = run / "log.csv"
     log_new = not log_path.exists()
     logf = open(log_path, "a", newline="", encoding="utf-8")
@@ -253,10 +267,10 @@ def main(argv=None) -> int:
                 logw.writerow(row)
                 logf.flush()
                 ck = dict(model=net.state_dict(), opt=opt.state_dict(), sched=sched.state_dict(), step=step,
-                          best=min(best, ev["err_pred"]), args={k: str(v) if isinstance(v, Path) else v for k, v in vars(a).items()})
+                          best=min(best, ev[crit]), args={k: str(v) if isinstance(v, Path) else v for k, v in vars(a).items()})
                 torch.save(ck, run / "last.pt")
-                if ev["err_pred"] < best:
-                    best = ev["err_pred"]
+                if ev[crit] < best:
+                    best = ev[crit]
                     torch.save(ck, run / "best.pt")
                 save_previews(net, va, preview_keys, device, run / "previews" / f"{step:06d}.jpg")
             if step >= a.steps:
