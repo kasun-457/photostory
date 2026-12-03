@@ -23,8 +23,11 @@ from ..core.pipeline import Frame, Step
 
 log = logging.getLogger(__name__)
 
-# 학습 보정이 대신하는 규칙 단계 (학습설계 3-6: 피부·명암·대칭·목·마무리. 콧볼 옆 그림자는 메움이 함)
-REPLACES = ("skin", "tone", "nose_shadow", "symmetry", "finish", "neck")
+# 학습 보정이 대신하는 규칙 단계 (학습설계 3-6: 명암·대칭·목·마무리. 콧볼 옆 그림자는 메움이 함)
+# 피부(규칙 스냅숏 1 섞기, 확실한 점은 남김)는 학습 보정 뒤에도 그대로 한다 (3-7): 학습의 피부 비율이 약하고 얼룩덜룩해
+# 피부가 얼룩지고 흉터가 남는다는 성현님 확인. 함께 하면 수정본과의 차이도 조금 줄었다 (검증 15장, 얼굴 5.39 → 5.36).
+# 규칙 명암(닷징·버닝)을 함께 하면 오히려 멀어져서(5.51) 넣지 않는다.
+REPLACES = ("tone", "nose_shadow", "symmetry", "finish", "neck")
 PART_KEYS = ("skin", "tone", "eyes", "brows", "nose", "mouth", "jaw", "neck", "hair")
 # 비대칭 값(symmetry._asym) → 그 값을 움직이는 유동화 부위
 SYM_PART = {"볼라인": "jaw", "턱선": "jaw", "코": "nose", "입": "mouth", "눈동자": "eyes"}

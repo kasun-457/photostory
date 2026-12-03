@@ -232,5 +232,8 @@ def test_glasses_band_stops_flow_only():
     stg = LM.part_strengths(inp, {})
     e = inp.box.to_crop(regs["왼눈"]).mean(0) * 0.5
     ex, ey2 = int(e[0]), int(e[1])
-    assert stg.flow[ey2, ex] < 0.05 and stg.skin[ey2, ex] > 0.9
+    mid = inp.box.to_crop(np.array([[500.0, ey]], np.float32))[0] * 0.5      # 두 눈 사이 (띠 안, 눈 밖)
+    mx, my = int(mid[0]), int(mid[1])
+    assert stg.flow[ey2, ex] < 0.05 and stg.flow[my, mx] < 0.05 and stg.skin[my, mx] > 0.9
+    assert stg.skin[ey2, ex] < 0.1                     # 눈 안은 스냅숏을 섞지 않음 (눈동자 흐려짐)
     assert stg.flow[ey2 + 150, ex] > 0.9               # 띠 아래(입·턱)는 그대로

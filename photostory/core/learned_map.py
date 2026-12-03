@@ -213,7 +213,13 @@ def part_strengths(inp: MapInput, st: dict[str, float]) -> Strengths:
     person = (inp.masks["person"] > 0.5).astype(np.uint8) * 255
     allow = _soft(person, PERSON_GROW * fw, 2 * sig) * inp.masks["valid"]
     fallow = allow * (1 - inp.masks["protect"]) if "protect" in inp.masks else allow   # 안경 띠 (glasses_protect)
-    return Strengths(flow * fallow, tone * allow, skin * allow, g("hair"), g("skin"))
+    # 눈 안(눈동자·흰자)은 밝히거나 스냅숏을 섞지 않는다: 눈동자가 흐려짐 (3-7 성현님 확인). 수정본은 눈동자를 또렷하게 둠
+    eye = np.zeros(shape, np.uint8)
+    for n in ("왼눈", "오른눈"):
+        if n in r:
+            eye |= _poly(shape, r[n])
+    keep = allow * (1 - _soft(eye, 0.01 * fw, 0.01 * fw)) if eye.any() else allow
+    return Strengths(flow * fallow, tone * keep, skin * keep, g("hair"), g("skin"))
 
 
 GLASS_MIN = 0.004         # 안경으로 볼 장식 넓이 (얼굴 폭² 대비). 분할 모델은 가는 테를 조각조각만 잡는다
