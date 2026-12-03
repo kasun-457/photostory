@@ -73,14 +73,24 @@ def test_multiple_specs():
         assert abs(r["after"]) <= 1.5, (sid, r)
 
 
-@pytest.mark.parametrize("case", ["hair", "huge", "zero"])
+def test_huge_difference_lowered_partly():
+    """차이가 한도(얼굴 폭 8%)를 넘으면 건너뛰지 않고 한도만큼만 내린다."""
+    from photostory.steps.shoulder import MAX_DIFF
+    f = ShoulderStep().run(_frame(left_up=60.0), None, _params())
+    r = f.outputs["shoulder"]["half"]
+    s = crop_rect(f, REG.get("half"), Placement())[4]
+    assert "skip" not in r and r.get("partial"), r
+    cap = MAX_DIFF * 220 * s                              # 얼굴 폭 220px, 전송본 px
+    assert abs(r["before"]) - abs(r["after"]) > 0.6 * cap, r     # 한도 가까이 내림
+    assert abs(r["after"]) > 1.0, r                              # 끝까지 맞추지는 않음
+    assert any("한도" in n for n in f.notes)
+
+
+@pytest.mark.parametrize("case", ["hair", "zero"])
 def test_skips(case):
     if case == "hair":
         f = ShoulderStep().run(_frame(left_up=12.0, hair_on_left=True), None, _params())
         assert "머리카락" in f.outputs["shoulder"]["half"]["skip"]
-    elif case == "huge":
-        f = ShoulderStep().run(_frame(left_up=60.0), None, _params())
-        assert "너무 큼" in f.outputs["shoulder"]["half"]["skip"]
     else:
         f0 = _frame(left_up=12.0)
         before = f0.image.copy()
