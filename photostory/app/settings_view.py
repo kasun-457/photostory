@@ -75,6 +75,8 @@ class SpecEditor(QDialog):
         if spec.override_px:
             f.addRow("", QLabel("이 규격은 실제 템플릿 px 값을 씁니다 (가이드 §15-1)"))
         bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
+        bb.button(QDialogButtonBox.StandardButton.Save).setText("저장")
+        bb.button(QDialogButtonBox.StandardButton.Cancel).setText("취소")
         bb.accepted.connect(self._ok)
         bb.rejected.connect(self.reject)
         f.addRow(bb)
@@ -137,8 +139,12 @@ class SettingsDialog(QDialog):
         gf.addRow("보정 방식", self.map_mode)
         gf.addRow("", QLabel("학습 모델: 피부·명암·대칭·마무리·목을 학습한 보정 지도로 합니다.\n"
                              "모델 파일이 없으면 규칙 방식으로 보정합니다."))
-        gf.addRow("기본 보정 강도 (기본 모드)", self.level)
-        gf.addRow("기본 부위별 강도 (전문가 모드)", self.parts)
+        gf.addRow("새 손님 보정 강도", self.level)
+        gf.addRow("새 손님 부위별 강도", self.parts)
+        self.auto_start = QCheckBox("사진을 넣고 얼굴 확인이 끝나면 바로 시작")
+        self.auto_start.setChecked(settings.auto_start)
+        gf.addRow("사진 업로드", self.auto_start)
+        self._gf = gf
         gf.addRow("A4 라벨 글꼴", frow)
         gf.addRow("", QLabel("무료 오픈 글꼴(.ttf/.otf)을 고르세요."))
         tabs.addTab(gen, "일반")
@@ -187,14 +193,23 @@ class SettingsDialog(QDialog):
         self.steps_tab = tabs.addTab(st, "단계 켜고 끄기")
         tabs.setTabVisible(self.steps_tab, settings.expert)
         self.mode.currentIndexChanged.connect(lambda i: tabs.setTabVisible(self.steps_tab, i == 1))
+        self.mode.currentIndexChanged.connect(self._mode_rows)
+        self._mode_rows(self.mode.currentIndex())
 
         lay = QVBoxLayout(self)
         lay.addWidget(tabs)
         bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
+        bb.button(QDialogButtonBox.StandardButton.Save).setText("저장")
+        bb.button(QDialogButtonBox.StandardButton.Cancel).setText("취소")
         bb.accepted.connect(self._save)
         bb.rejected.connect(self.reject)
         lay.addWidget(bb)
         self._fill_specs()
+
+    def _mode_rows(self, i: int) -> None:
+        """기본 모드면 3단계만, 전문가 모드면 부위별 값만 보인다."""
+        self._gf.setRowVisible(self.level, i == 0)
+        self._gf.setRowVisible(self.parts, i == 1)
 
     def _fill_specs(self) -> None:
         self.spec_list.clear()
@@ -261,6 +276,7 @@ class SettingsDialog(QDialog):
         s.map_mode = "learned" if self.map_mode.currentIndex() == 1 else "rule"
         s.default_level = self.level.currentText()
         s.default_parts = dict(self.default_strength.values)
+        s.auto_start = self.auto_start.isChecked()
         font = self.font.text().strip()
         if font and not Path(font).exists():
             QMessageBox.warning(self, "설정", "글꼴 파일을 찾을 수 없습니다")

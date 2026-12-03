@@ -43,13 +43,23 @@ class Strength:
         v = LEVELS[level]
         return cls({k: v for k in PARTS}, level)
 
+    @classmethod
+    def from_values(cls, values: dict[str, float]) -> "Strength":
+        """부위별 값으로 만든다. 모든 부위가 한 단계 값과 같으면 그 단계로 본다."""
+        st = cls(dict(values), None)
+        st._update_level()
+        return st
+
+    def _update_level(self) -> None:
+        lv = {round(self.get(k), 2) for k in PARTS}
+        self.level = next((n for n, x in LEVELS.items() if lv == {round(x, 2)}), None)
+
     def get(self, part: str) -> float:
         return float(self.values.get(part, 1.0))
 
     def set(self, part: str, value: float) -> None:
         self.values[part] = min(STRENGTH_MAX, max(STRENGTH_MIN, round(value, 2)))
-        lv = {round(x, 2) for x in self.values.values()}
-        self.level = next((n for n, x in LEVELS.items() if lv == {x}), None)
+        self._update_level()
 
     def set_all(self, level: str) -> None:
         v = LEVELS[level]

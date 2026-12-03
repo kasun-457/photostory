@@ -29,6 +29,7 @@ class AppSettings:
     disabled_steps: list[str] = field(default_factory=list)
     map_mode: str = "rule"             # 보정 방식: "rule" 규칙 / "learned" 학습 모델 (학습설계 3-6)
     last_purposes: list[str] = field(default_factory=list)
+    auto_start: bool = True            # 필요한 사진이 모두 들어가고 얼굴 확인이 끝나면 바로 결과 화면으로
 
     @property
     def path(self) -> Path:

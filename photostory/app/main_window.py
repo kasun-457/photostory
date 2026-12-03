@@ -43,6 +43,8 @@ class MainWindow(QMainWindow):
         self._pending_export = False
         self._preview_busy = self._preview_dirty = False
         self._full_wanted = False
+        self._exported = False                   # 지금 결과를 저장했는지 (다음 손님 확인용)
+        self._next_after_save = False
 
         self.customer_view = CustomerView(self.specs)
         self.upload_view = UploadView()
@@ -60,9 +62,10 @@ class MainWindow(QMainWindow):
         self.upload_view.back_clicked.connect(lambda: self.stack.setCurrentWidget(self.customer_view))
         self.upload_view.photo_set.connect(self.on_photo)
         self.upload_view.start_clicked.connect(self.start)
+        self.upload_view.ready.connect(self._auto_start)
         self.result_view.params_changed.connect(self.on_params)
         self.result_view.export_clicked.connect(self.export)
-        self.result_view.next_customer.connect(self.next_customer)
+        self.result_view.next_customer.connect(self.request_next_customer)
         self.result_view.back_clicked.connect(lambda: self.stack.setCurrentWidget(self.upload_view))
 
         self._debounce = QTimer(self)
@@ -78,7 +81,7 @@ class MainWindow(QMainWindow):
 
     def _default_strength(self) -> Strength:
         if self.settings.expert:
-            return Strength(dict(self.settings.default_parts), None)
+            return Strength.from_values(self.settings.default_parts)
         return Strength.from_level(self.settings.default_level)
 
     def open_settings(self) -> None:
@@ -87,15 +90,32 @@ class MainWindow(QMainWindow):
             self.proc.font = self._font()
             self.session.disabled_steps = set(self.settings.disabled_steps) if self.settings.expert else set()
             self.session.map_mode = self.settings.map_mode
-            self.customer_view.expert = self.settings.expert
-            self.customer_view.expert_box.setVisible(self.settings.expert)
-            self.customer_view.expert_label.setVisible(self.settings.expert)
             self.customer_view.reload_specs()
             if self.stack.currentWidget() is self.result_view:
-                self.result_view.expert.setVisible(self.settings.expert)
                 self.on_params(True)
 
     # ---------------------------------------------------------------- ① → ②
+    def request_next_customer(self) -> None:
+        """결과를 저장하지 않았으면 묻고 넘어간다 (지우면 되돌릴 수 없음)."""
+        if self._exported or self.proc.pipeline.analysis is None:
+            self.next_customer()
+            return
+        box = QMessageBox(self)
+        box.setWindowTitle("다음 손님")
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setText(f"{self.session.customer.name} 님 사진을 아직 저장하지 않았습니다.\n"
+                    "넘어가면 보정 결과가 모두 지워집니다.")
+        save = box.addButton("저장하고 넘어가기", QMessageBox.ButtonRole.AcceptRole)
+        skip = box.addButton("저장하지 않고 넘어가기", QMessageBox.ButtonRole.DestructiveRole)
+        box.addButton("취소", QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(save)
+        box.exec()
+        if box.clickedButton() is save:
+            self._next_after_save = True
+            self.export()
+        elif box.clickedButton() is skip:
+            self.next_customer()
+
     def next_customer(self) -> None:
         """이전 손님의 정보와 계산 결과를 모두 지운다."""
         self._token.cancel()
@@ -105,7 +125,8 @@ class MainWindow(QMainWindow):
                                map_mode=self.settings.map_mode)
         self._full_result = None
         self._pending_export = False
-        self.customer_view.reset(self._default_strength(), self.settings.expert, self.settings.last_purposes)
+        self._exported = self._next_after_save = False
+        self.customer_view.reset(self._default_strength(), self.settings.last_purposes)
         self.upload_view.reset()
         self.stack.setCurrentWidget(self.customer_view)
 
@@ -144,10 +165,15 @@ class MainWindow(QMainWindow):
         self.runner.submit(work, on_done=done, on_fail=fail)
 
     # ---------------------------------------------------------------- ③ 자동 처리
+    def _auto_start(self) -> None:
+        if self.settings.auto_start and self.stack.currentWidget() is self.upload_view:
+            self.start()
+
     def start(self) -> None:
         if not self.session.ready_to_start():
             return
         specs = self.proc.chosen_specs(self.session)
+        self._exported = False
         self.result_view.bind(self.session, specs, self.settings.expert)
         self.stack.setCurrentWidget(self.result_view)
         self.result_view.set_busy("분석 중…")
@@ -171,6 +197,9 @@ class MainWindow(QMainWindow):
         if isinstance(e, Cancelled):
             return
         self.result_view.set_busy("")
+        if self._pending_export:
+            self._pending_export = self._next_after_save = False
+            self.result_view.set_export_state("idle")
         QMessageBox.warning(self, "처리 실패", str(e))
         if self.stack.currentWidget() is self.result_view and self.proc.pipeline.analysis is None:
             self.stack.setCurrentWidget(self.upload_view)
@@ -186,6 +215,8 @@ class MainWindow(QMainWindow):
 
     # ---------------------------------------------------------------- ④ 강도·배치 바꾸면 다시 계산
     def on_params(self, final: bool) -> None:
+        self._exported = False
+        self.result_view.clear_saved()
         self._full_wanted = self._full_wanted or final
         self._debounce.start()
 
@@ -249,6 +280,7 @@ class MainWindow(QMainWindow):
         if not (s.fixed_output and folder and folder.is_dir()):
             d = OutputFolderDialog(s.output_dir, s.fixed_output, names, self)
             if not d.exec():
+                self._next_after_save = False
                 return
             folder = d.folder
             s.output_dir, s.fixed_output = str(folder), d.remember.isChecked()
@@ -259,7 +291,7 @@ class MainWindow(QMainWindow):
             self._save(fr[1])
         else:
             self._pending_export = True
-            self.result_view.set_busy("원본 해상도 계산이 끝나면 저장합니다…")
+            self.result_view.set_export_state("pending")
             if not self._preview_busy:
                 self._run_full(self.proc.pipeline.generation)
 
@@ -273,16 +305,20 @@ class MainWindow(QMainWindow):
         if clash:
             choice = ask_conflict(self, clash)
             if choice == Conflict.CANCEL:
-                self.result_view.set_busy("")
+                self._next_after_save = False
+                self.result_view.set_export_state("idle")
                 return
         try:
             saved = save_all(folder, name, specs, r.frame.outputs, choice)
         except OSError as e:
+            self._next_after_save = False
+            self.result_view.set_export_state("idle")
             QMessageBox.warning(self, "출력 실패", str(e))
             return
-        msg = f"저장 완료 ({folder}): " + ", ".join(p.name for p in saved or [])
-        self.result_view.set_busy("저장 완료")
-        self.statusBar().showMessage(msg, 15000)
+        self._exported = True
+        self.result_view.show_saved(folder, [p.name for p in saved or []])
+        if self._next_after_save:
+            self.next_customer()
 
     def closeEvent(self, e):
         self._token.cancel()

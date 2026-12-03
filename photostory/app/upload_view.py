@@ -1,8 +1,9 @@
 """② 사진 업로드 (설계서 1-2).
 
 - 안경 아니오 → 칸 1개, 예 → 칸 2개 (원본 + 안경 쓴 사진)
-- 끌어다 놓기와 [열기]. 두 장을 한꺼번에 놓으면 이름이 `안경`으로 끝나는 파일을 안경 칸에
+- 칸을 클릭하면 파일 고르기, 끌어다 놓기도 됨. 두 장을 한꺼번에 놓으면 이름이 `안경`으로 끝나는 파일을 안경 칸에
 - 칸에 들어가는 순간 뒤에서 분석(prepare)을 시작하고, 얼굴을 못 찾으면 그 자리에서 알려 준다
+- 필요한 사진이 모두 얼굴 확인까지 끝나면 ready를 보낸다 (설정에 따라 바로 시작)
 """
 from __future__ import annotations
 
@@ -31,35 +32,50 @@ class PhotoSlot(QFrame):
         self.setAcceptDrops(True)
         self.setFrameShape(QFrame.Shape.StyledPanel)
         self.setObjectName("slot")
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setToolTip("클릭해서 사진 고르기")
         self.path: Path | None = None
         lay = QVBoxLayout(self)
+        top = QHBoxLayout()
         self.title = QLabel(title)
         self.title.setObjectName("slotTitle")
-        self.view = ImageView("여기에 사진을 끌어다 놓으세요")
+        self.clear_btn = QPushButton("✕")
+        self.clear_btn.setObjectName("clearX")
+        self.clear_btn.setToolTip("비우기")
+        self.clear_btn.setFixedSize(30, 30)
+        self.clear_btn.clicked.connect(self.clear)
+        self.clear_btn.setVisible(False)
+        top.addWidget(self.title)
+        top.addStretch()
+        top.addWidget(self.clear_btn)
+        self.view = ImageView("여기를 클릭하거나 사진을 끌어다 놓으세요")
+        self.view.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self.status = QLabel("")
         self.status.setWordWrap(True)
-        row = QHBoxLayout()
-        self.open_btn = QPushButton("열기…")
-        self.open_btn.clicked.connect(self._open)
-        self.clear_btn = QPushButton("비우기")
-        self.clear_btn.clicked.connect(self.clear)
-        row.addWidget(self.open_btn)
-        row.addWidget(self.clear_btn)
-        row.addStretch()
-        lay.addWidget(self.title)
+        self.status.setObjectName("slotStatus")
+        lay.addLayout(top)
         lay.addWidget(self.view, 1)
         lay.addWidget(self.status)
-        lay.addLayout(row)
 
     def set_path(self, p: Path | None, thumb=None) -> None:
         self.path = p
         self.view.set_image(thumb)
-        self.set_status("" if p is None else f"{p.name} · 분석 중…", None)
+        self.clear_btn.setVisible(p is not None)
+        self.set_status("" if p is None else f"{p.name} · 얼굴 찾는 중…", None)
 
     def set_status(self, text: str, ok: bool | None) -> None:
-        color = {True: "#2e7d32", False: "#c62828", None: "#666"}[ok]
-        self.status.setStyleSheet(f"color: {color}")
+        self.status.setProperty("state", {True: "ok", False: "bad", None: ""}[ok])
+        self.setProperty("state", "bad" if ok is False else "")
+        for w in (self, self.status):
+            w.style().unpolish(w)
+            w.style().polish(w)
         self.status.setText(text)
+
+    def mouseReleaseEvent(self, e):
+        if e.button() == Qt.MouseButton.LeftButton and self.rect().contains(e.position().toPoint()):
+            self._open()
+        else:
+            super().mouseReleaseEvent(e)
 
     def clear(self) -> None:
         self.set_path(None)
@@ -85,6 +101,7 @@ class UploadView(QWidget):
     back_clicked = Signal()
     start_clicked = Signal()
     photo_set = Signal(str, object)      # ("original"|"glasses", Path|None)
+    ready = Signal()                     # 필요한 사진이 모두 얼굴 확인까지 끝남
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -105,7 +122,7 @@ class UploadView(QWidget):
         btns = QHBoxLayout()
         back = QPushButton("← 손님 정보")
         back.clicked.connect(self.back_clicked)
-        self.start_btn = QPushButton("시작")
+        self.start_btn = QPushButton("시작 →")
         self.start_btn.setObjectName("primary")
         self.start_btn.setMinimumHeight(40)
         self.start_btn.clicked.connect(self.start_clicked)
@@ -171,6 +188,8 @@ class UploadView(QWidget):
         self._ok[which] = ok
         s.set_status(f"{path.name} · {message}", ok)
         self.update_start()
+        if self.start_btn.isEnabled():
+            self.ready.emit()
 
     def swap(self) -> None:
         a, b = self.original.path, self.glasses.path
@@ -178,8 +197,8 @@ class UploadView(QWidget):
         self._set("glasses", a) if a else self.glasses.clear()
 
     def update_start(self) -> None:
-        ready = self.original.path is not None and (not self.need_glasses or self.glasses.path is not None)
-        self.start_btn.setEnabled(ready)
+        ready = self._ok["original"] and (not self.need_glasses or self._ok["glasses"])
+        self.start_btn.setEnabled(bool(ready))
 
     # 창 전체에 놓아도 받는다
     def dragEnterEvent(self, e):

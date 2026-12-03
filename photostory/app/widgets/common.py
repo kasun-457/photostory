@@ -17,7 +17,11 @@ def to_qimage(rgb: np.ndarray) -> QImage:
 
 
 class ImageView(QWidget):
-    """비율을 지키며 칸에 맞춰 그린다. 안내선(가로·세로 선)을 겹쳐 그릴 수 있다."""
+    """비율을 지키며 칸에 맞춰 그린다. 안내선(가로·세로 선)을 겹쳐 그릴 수 있다.
+
+    zoomable이면 휠 = 확대(커서 기준), 가운데 버튼(또는 left_pans일 때 왼쪽 버튼) 끌기 = 이동,
+    더블클릭 = 원래 크기.
+    """
 
     def __init__(self, placeholder: str = "", parent=None):
         super().__init__(parent)
@@ -26,6 +30,11 @@ class ImageView(QWidget):
         self._hlines: list[tuple[float, QColor, str]] = []
         self._vlines: list[tuple[float, QColor, str]] = []
         self.placeholder = placeholder
+        self.zoomable = False
+        self.left_pans = True
+        self._zoom = 1.0
+        self._pan = QPointF(0, 0)
+        self._drag: QPointF | None = None
         self.setMinimumSize(120, 120)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
 
@@ -33,9 +42,13 @@ class ImageView(QWidget):
         if rgb is None:
             self._pix = None
             self._img_size = (0, 0)
+            self.reset_zoom()
         else:
+            size = (rgb.shape[1], rgb.shape[0])
+            if size != self._img_size:
+                self.reset_zoom()
             self._pix = QPixmap.fromImage(to_qimage(rgb))
-            self._img_size = (rgb.shape[1], rgb.shape[0])
+            self._img_size = size
         self.update()
 
     def set_guides(self, h: list[tuple[float, QColor, str]] | None = None,
@@ -44,7 +57,12 @@ class ImageView(QWidget):
         self._hlines, self._vlines = h or [], v or []
         self.update()
 
-    def _target(self) -> QRectF:
+    # ---- 확대·이동
+    def reset_zoom(self) -> None:
+        self._zoom, self._pan = 1.0, QPointF(0, 0)
+        self.update()
+
+    def _fit(self) -> QRectF:
         w, h = self._img_size
         if not w:
             return QRectF()
@@ -52,33 +70,128 @@ class ImageView(QWidget):
         tw, th = w * s, h * s
         return QRectF((self.width() - tw) / 2, (self.height() - th) / 2, tw, th)
 
+    def _target(self) -> QRectF:
+        f = self._fit()
+        if f.isEmpty() or self._zoom == 1.0:
+            return f
+        c = f.center() + self._pan
+        tw, th = f.width() * self._zoom, f.height() * self._zoom
+        return QRectF(c.x() - tw / 2, c.y() - th / 2, tw, th)
+
+    def wheelEvent(self, e):
+        if not self.zoomable or self._pix is None:
+            return super().wheelEvent(e)
+        f, r = self._fit(), self._target()
+        pos = e.position()
+        nx, ny = (pos.x() - r.left()) / r.width(), (pos.y() - r.top()) / r.height()
+        z = self._zoom * (1.25 if e.angleDelta().y() > 0 else 0.8)
+        self._zoom = min(8.0, max(1.0, z))
+        if self._zoom == 1.0:
+            self._pan = QPointF(0, 0)
+        else:
+            tw, th = f.width() * self._zoom, f.height() * self._zoom
+            # 커서 밑의 점이 그대로 있도록 가운데를 옮긴다
+            cx, cy = pos.x() - nx * tw + tw / 2, pos.y() - ny * th + th / 2
+            self._pan = QPointF(cx, cy) - f.center()
+        self.update()
+
+    def _pan_button(self, b) -> bool:
+        return self.zoomable and (b == Qt.MouseButton.MiddleButton
+                                  or (b == Qt.MouseButton.LeftButton and self.left_pans and self._zoom > 1.0))
+
+    def mousePressEvent(self, e):
+        if self._pan_button(e.button()):
+            self._drag = e.position()
+            self.setCursor(Qt.CursorShape.ClosedHandCursor)
+            return
+        super().mousePressEvent(e)
+
+    def mouseMoveEvent(self, e):
+        if self._drag is not None:
+            self._pan += e.position() - self._drag
+            self._drag = e.position()
+            self.update()
+            return
+        super().mouseMoveEvent(e)
+
+    def mouseReleaseEvent(self, e):
+        if self._drag is not None:
+            self._drag = None
+            self.unsetCursor()
+            return
+        super().mouseReleaseEvent(e)
+
+    def mouseDoubleClickEvent(self, e):
+        if self.zoomable:
+            self.reset_zoom()
+            return
+        super().mouseDoubleClickEvent(e)
+
+    # ---- 그리기
+    def _paint_under_guides(self, p: QPainter, r: QRectF) -> None:
+        """하위 클래스가 사진과 안내선 사이에 그릴 것 (비교용 원본 등)."""
+
     def paintEvent(self, _):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
         if self._pix is None:
             p.setPen(QColor(140, 140, 140))
-            p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, self.placeholder)
+            p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap, self.placeholder)
             return
         r = self._target()
         p.drawPixmap(r, self._pix, QRectF(self._pix.rect()))
+        self._paint_under_guides(p, r)
+        self._paint_guides(p, r)
+
+    def _paint_guides(self, p: QPainter, r: QRectF) -> None:
         s = r.width() / self._img_size[0]
-        for y, c, label in self._hlines:
+        fm = p.fontMetrics()
+        th = fm.height()
+        for y, c, _l in self._hlines:
             p.setPen(QPen(c, 1))
             yy = r.top() + y * s
             p.drawLine(int(r.left()), int(yy), int(r.right()), int(yy))
-            if label:
-                p.drawText(int(r.left()) + 4, int(yy) - 3, label)
-        for x, c, label in self._vlines:
+        for x, c, _l in self._vlines:
             p.setPen(QPen(c, 1))
             xx = r.left() + x * s
             p.drawLine(int(xx), int(r.top()), int(xx), int(r.bottom()))
-            if label:
-                p.drawText(int(xx) + 3, int(r.bottom()) - 4, label)
+        # 이름: 가로선은 사진 왼쪽 여백에, 겹치지 않게 아래로 밀어서 쌓는다
+        labels = sorted((r.top() + y * s, c, l) for y, c, l in self._hlines if l)
+        last = -1e9
+        outside = r.left() >= 48
+        for yy, c, l in labels:
+            ty = max(yy + th / 2 - 2, last + th)
+            last = ty
+            p.setPen(c)
+            if outside:
+                w = fm.horizontalAdvance(l)
+                p.drawText(int(r.left() - w - 6), int(ty), l)
+                if abs(ty - (yy + th / 2 - 2)) > 1:   # 밀려 내려간 이름은 선과 이어 준다
+                    p.drawLine(int(r.left() - 4), int(ty - th / 2 + 2), int(r.left()), int(yy))
+            else:
+                p.drawText(int(r.left()) + 4, int(ty), l)
+        # 세로선 이름: 사진 아래, 겹치면 다음 줄로
+        rows: list[float] = []
+        below = self.height() - r.bottom() >= th * 2
+        for xx, c, l in sorted((r.left() + x * s, c, l) for x, c, l in self._vlines if l):
+            w = fm.horizontalAdvance(l)
+            x0 = xx - w / 2
+            row = next((i for i, end in enumerate(rows) if x0 > end + 3), None)
+            if row is None:
+                row = len(rows)
+                rows.append(0)
+            rows[row] = x0 + w
+            base = r.bottom() + th * (row + 1) if below else r.bottom() - 4 - th * row
+            p.setPen(c)
+            p.drawText(int(x0), int(base), l)
 
 
 class BrushImageView(ImageView):
-    """칠할 수 있는 이미지 칸 (안경 복원 붓). 왼쪽 버튼 = "glasses", 오른쪽 버튼 = "original".
+    """수정본 칸: 원본 비교 + 칠하기 (안경 복원 붓).
 
+    - 비교: 원본을 주면 세로 경계선 왼쪽은 원본, 오른쪽은 수정본. 경계선을 끌어 옮긴다.
+      스페이스바를 누르고 있는 동안은 원본 전체.
+    - 붓: 왼쪽 버튼 = "glasses", 오른쪽 버튼 = "original". 붓을 켜면 비교는 잠시 끈다.
     획은 이미지 크기 대비 비율 좌표로 내보낸다 (미리보기·원본 해상도가 같은 곳을 칠하도록).
     radius도 이미지 폭 대비 비율이다.
     """
@@ -87,16 +200,31 @@ class BrushImageView(ImageView):
 
     def __init__(self, placeholder: str = "", parent=None):
         super().__init__(placeholder, parent)
+        self.zoomable = True
         self.brush_on = False
         self.radius = 0.012
         self.swap_buttons = False          # 오른쪽 버튼이 없는 펜용 (v1.52 Alt+Y)
         self._mode: str | None = None
         self._pts: list[tuple[float, float]] = []
         self._hover: QPointF | None = None
+        self._orig: QPixmap | None = None
+        self.split = 0.5                   # 비교 경계 (사진 폭 대비)
+        self._split_drag = False
+        self.show_original = False         # 스페이스바
         self.setMouseTracking(True)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+
+    def set_original(self, rgb: np.ndarray | None) -> None:
+        self._orig = None if rgb is None else QPixmap.fromImage(to_qimage(rgb))
+        self.update()
+
+    @property
+    def comparing(self) -> bool:
+        return self._orig is not None and self._pix is not None and not self.brush_on
 
     def set_brush(self, on: bool) -> None:
         self.brush_on = on
+        self.left_pans = not on
         self._mode, self._pts = None, []
         self.setCursor(Qt.CursorShape.CrossCursor if on else Qt.CursorShape.ArrowCursor)
         self.update()
@@ -108,8 +236,37 @@ class BrushImageView(ImageView):
         x, y = (pos.x() - r.left()) / r.width(), (pos.y() - r.top()) / r.height()
         return (min(max(x, 0.0), 1.0), min(max(y, 0.0), 1.0))
 
+    def _split_x(self) -> float:
+        r = self._target()
+        return r.left() + self.split * r.width()
+
+    def _near_split(self, pos) -> bool:
+        return self.comparing and abs(pos.x() - self._split_x()) <= 10
+
+    def enterEvent(self, e):
+        self.setFocus(Qt.FocusReason.MouseFocusReason)
+        super().enterEvent(e)
+
+    def keyPressEvent(self, e):
+        if e.key() == Qt.Key.Key_Space and self._orig is not None:
+            if not e.isAutoRepeat():
+                self.show_original = True
+                self.update()
+            return
+        super().keyPressEvent(e)
+
+    def keyReleaseEvent(self, e):
+        if e.key() == Qt.Key.Key_Space and not e.isAutoRepeat():
+            self.show_original = False
+            self.update()
+            return
+        super().keyReleaseEvent(e)
+
     def mousePressEvent(self, e):
-        if not self.brush_on or self._pix is None:
+        if e.button() == Qt.MouseButton.LeftButton and self._near_split(e.position()):
+            self._split_drag = True
+            return
+        if not self.brush_on or self._pix is None or e.button() == Qt.MouseButton.MiddleButton:
             return super().mousePressEvent(e)
         b = e.button()
         if b not in (Qt.MouseButton.LeftButton, Qt.MouseButton.RightButton):
@@ -121,6 +278,14 @@ class BrushImageView(ImageView):
         self.update()
 
     def mouseMoveEvent(self, e):
+        if self._split_drag:
+            r = self._target()
+            self.split = min(1.0, max(0.0, (e.position().x() - r.left()) / r.width()))
+            self.update()
+            return
+        if not self.brush_on and self._drag is None:
+            self.setCursor(Qt.CursorShape.SplitHCursor if self._near_split(e.position())
+                           else Qt.CursorShape.OpenHandCursor if self._zoom > 1.0 else Qt.CursorShape.ArrowCursor)
         self._hover = e.position() if self.brush_on else None
         if self._mode is not None:
             q = self._to_img(e.position())
@@ -131,6 +296,9 @@ class BrushImageView(ImageView):
         super().mouseMoveEvent(e)
 
     def mouseReleaseEvent(self, e):
+        if self._split_drag:
+            self._split_drag = False
+            return
         if self._mode is not None:
             mode, pts = self._mode, self._pts
             self._mode, self._pts = None, []
@@ -142,6 +310,7 @@ class BrushImageView(ImageView):
 
     def leaveEvent(self, e):
         self._hover = None
+        self.show_original = False
         self.update()
         super().leaveEvent(e)
 
@@ -149,14 +318,49 @@ class BrushImageView(ImageView):
         if not self.brush_on:
             super().contextMenuEvent(e)
 
+    def _paint_under_guides(self, p: QPainter, r: QRectF) -> None:
+        if self._orig is None:
+            return
+        src = QRectF(self._orig.rect())
+        if self.show_original:
+            p.fillRect(r, QColor(255, 255, 255))
+            p.drawPixmap(r, self._orig, src)
+        elif self.comparing:
+            x = self._split_x()
+            p.save()
+            p.setClipRect(QRectF(r.left(), r.top(), max(0.0, x - r.left()), r.height()))
+            p.fillRect(r, QColor(255, 255, 255))
+            p.drawPixmap(r, self._orig, src)
+            p.restore()
+
     def paintEvent(self, e):
         super().paintEvent(e)
-        if not self.brush_on or self._pix is None:
+        if self._pix is None:
             return
         r = self._target()
-        rad = self.radius * r.width()
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        if self.show_original:
+            self._tag(p, QPointF(r.left() + 8, r.top() + 8), "원본 (스페이스바)")
+        elif self.comparing:
+            x = self._split_x()
+            p.setPen(QPen(QColor(255, 255, 255), 3))
+            p.drawLine(QPointF(x, r.top()), QPointF(x, r.bottom()))
+            p.setPen(QPen(QColor(31, 111, 235), 1))
+            p.drawLine(QPointF(x, r.top()), QPointF(x, r.bottom()))
+            cy = r.center().y()
+            p.setBrush(QColor(31, 111, 235))
+            p.setPen(QPen(QColor(255, 255, 255), 2))
+            p.drawEllipse(QPointF(x, cy), 11, 11)
+            p.setPen(QColor(255, 255, 255))
+            p.drawText(QRectF(x - 11, cy - 11, 22, 22), Qt.AlignmentFlag.AlignCenter, "⇔")
+            if self.split > 0.12:
+                self._tag(p, QPointF(max(r.left(), 0) + 8, max(r.top(), 0) + 8), "원본")
+            if self.split < 0.88:
+                self._tag(p, QPointF(min(r.right(), self.width()) - 8, max(r.top(), 0) + 8), "수정본", right=True)
+        if not self.brush_on:
+            return
+        rad = self.radius * r.width()
         if self._mode is not None and self._pts:
             c = self.COLORS[self._mode]
             pts = [QPointF(r.left() + x * r.width(), r.top() + y * r.height()) for x, y in self._pts]
@@ -175,18 +379,33 @@ class BrushImageView(ImageView):
             p.setPen(QPen(QColor(0, 0, 0), 1, Qt.PenStyle.DotLine))
             p.drawEllipse(self._hover, rad, rad)
 
+    @staticmethod
+    def _tag(p: QPainter, at: QPointF, text: str, right: bool = False) -> None:
+        fm = p.fontMetrics()
+        w, h = fm.horizontalAdvance(text) + 12, fm.height() + 4
+        x = at.x() - w if right else at.x()
+        box = QRectF(x, at.y(), w, h)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(0, 0, 0, 140))
+        p.drawRoundedRect(box, 4, 4)
+        p.setPen(QColor(255, 255, 255))
+        p.drawText(box, Qt.AlignmentFlag.AlignCenter, text)
+
 
 class FineSlider(QWidget):
     """0~200% 미세 슬라이더 (설계서 2-3, v1.52 조작 방식).
 
     더블클릭 = 기본값, 방향키 = 1%, Shift+방향키 = 5%, 숫자 직접 입력.
+    fmt를 주면 숫자 칸 대신 fmt(값) 글자를 보여 준다. ends를 주면 슬라이더 양 끝에 글자를 붙인다.
     valueChanged는 움직이는 동안, committed는 손을 뗐을 때(또는 숫자 입력·키 조작 후) 나온다.
     """
     valueChanged = Signal(int)
     committed = Signal(int)
 
-    def __init__(self, label: str, default: int = 100, lo: int = 0, hi: int = 200, ticks=None, parent=None):
+    def __init__(self, label: str, default: int = 100, lo: int = 0, hi: int = 200, ticks=None,
+                 fmt=None, ends: tuple[str, str] | None = None, parent=None):
         super().__init__(parent)
+        self.fmt = fmt
         self.default = default
         lay = QHBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
@@ -202,8 +421,20 @@ class FineSlider(QWidget):
         self.spin.setValue(default)
         self.spin.setKeyboardTracking(False)
         lay.addWidget(self.name)
+        if ends:
+            lay.addWidget(QLabel(ends[0]))
         lay.addWidget(self.slider, 1)
+        if ends:
+            lay.addWidget(QLabel(ends[1]))
         lay.addWidget(self.spin)
+        self.text = QLabel("")
+        self.text.setMinimumWidth(64)
+        self.text.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        lay.addWidget(self.text)
+        self.spin.setVisible(fmt is None)
+        self.text.setVisible(fmt is not None)
+        self.valueChanged.connect(self._show_text)
+        self._show_text(default)
         self.slider.valueChanged.connect(self._from_slider)
         self.slider.sliderReleased.connect(lambda: self.committed.emit(self.value()))
         self.slider.keyCommitted.connect(lambda: self.committed.emit(self.value()))
@@ -213,6 +444,10 @@ class FineSlider(QWidget):
     def value(self) -> int:
         return self.slider.value()
 
+    def _show_text(self, v: int) -> None:
+        if self.fmt is not None:
+            self.text.setText(self.fmt(v))
+
     def setValue(self, v: int, emit: bool = False) -> None:
         self.slider.blockSignals(True)
         self.spin.blockSignals(True)
@@ -220,6 +455,7 @@ class FineSlider(QWidget):
         self.spin.setValue(v)
         self.slider.blockSignals(False)
         self.spin.blockSignals(False)
+        self._show_text(v)
         if emit:
             self.valueChanged.emit(v)
             self.committed.emit(v)
