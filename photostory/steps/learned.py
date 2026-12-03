@@ -88,6 +88,9 @@ class LearnedMapStep(Step):
                     inp = LM.build_input(frame.image, frame.points, frame.regions, seg.segment)
                     maps = cm.predict(inp.rgb, inp.aux)
                     inp.aux = None                       # 다 쓴 입력은 놓아준다
+                    prot = LM.glasses_protect(frame.masks.get("장식"), inp)
+                    if prot is not None:                 # 안경을 쓴 사진: 테는 움직이지도 흐리지도 않게
+                        inp.masks["protect"] = prot
                     cache[key] = (inp, maps)
                 inp, maps = cache[key]
         except Exception as e:          # 모델 문제로 보정 전체가 멈추지 않게
@@ -146,6 +149,8 @@ class LearnedMapStep(Step):
                 log.exception("부분 채우기 실패")
                 frame.notes.append(f"학습 보정: 부분 채우기를 건너뜀 ({type(e).__name__})")
         frame.outputs["learned_map"] = {"mean_flow_px": round(res.mean_flow_px, 2), "fills": n_fill}
+        if "protect" in inp.masks:
+            frame.notes.append("학습 보정: 안경테는 움직이지 않게 둠")
         frame.notes.append(f"학습 보정: 유동화 평균 {res.mean_flow_px:.1f}px, 부분 채우기 {n_fill}곳"
                            + (f", 완전 대칭을 넘지 않게 {', '.join(clamped)}" if clamped else ""))
         return frame

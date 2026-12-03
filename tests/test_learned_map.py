@@ -216,3 +216,21 @@ def test_symmetry_overshoot_is_clamped(monkeypatch):
     sym = out.outputs["symmetry"]
     assert sym["before"]["코"] == pytest.approx(12, abs=0.1)
     assert abs(sym["after"]["코"]) < 2 and any("코" in s for s in sym["moved"])
+
+
+def test_glasses_band_stops_flow_only():
+    """안경을 쓴 사진(눈 높이 띠에 '장식'): 그 띠에서는 유동화만 멈추고 피부·톤은 그대로. 장식이 없으면 그대로."""
+    img, pts, regs, inp = setup()
+    assert LM.glasses_protect(None, inp) is None
+    acc = np.zeros(img.shape[:2], np.float32)
+    assert LM.glasses_protect(acc, inp) is None
+    ey = int(regs["왼눈"][:, 1].mean())
+    acc[ey - 4:ey + 4, 300:700] = 1                    # 테 조각
+    prot = LM.glasses_protect(acc, inp)
+    assert prot is not None
+    inp.masks["protect"] = prot
+    stg = LM.part_strengths(inp, {})
+    e = inp.box.to_crop(regs["왼눈"]).mean(0) * 0.5
+    ex, ey2 = int(e[0]), int(e[1])
+    assert stg.flow[ey2, ex] < 0.05 and stg.skin[ey2, ex] > 0.9
+    assert stg.flow[ey2 + 150, ex] > 0.9               # 띠 아래(입·턱)는 그대로

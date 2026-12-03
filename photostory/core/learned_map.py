@@ -212,7 +212,34 @@ def part_strengths(inp: MapInput, st: dict[str, float]) -> Strengths:
     # 유동화·톤·피부는 사람 영역(조금 넓힘) 안에서만 (학습 손실도 사람 영역만 봄)
     person = (inp.masks["person"] > 0.5).astype(np.uint8) * 255
     allow = _soft(person, PERSON_GROW * fw, 2 * sig) * inp.masks["valid"]
-    return Strengths(flow * allow, tone * allow, skin * allow, g("hair"), g("skin"))
+    fallow = allow * (1 - inp.masks["protect"]) if "protect" in inp.masks else allow   # 안경 띠 (glasses_protect)
+    return Strengths(flow * fallow, tone * allow, skin * allow, g("hair"), g("skin"))
+
+
+GLASS_MIN = 0.004         # 안경으로 볼 장식 넓이 (얼굴 폭² 대비). 분할 모델은 가는 테를 조각조각만 잡는다
+
+
+def glasses_protect(acc: np.ndarray | None, inp: MapInput) -> np.ndarray | None:
+    """안경을 쓴 사진이면 안경 띠(눈 높이, 얼굴 폭)에서 유동화를 멈출 지도 (1/2 조각, 0~1), 아니면 None.
+    학습 데이터에서 안경 손님은 손실에서 빠져 모델이 안경을 모른다 → 테 일부만 밀려 끊어진다 (3-7 평가).
+    분할 모델의 '장식'은 가는 테를 조각만 잡으므로 '안경을 썼는지'만 보고, 지키는 곳은 띠 전체로 한다.
+    피부·톤은 그대로 둔다 (테가 흐려지지는 않았음)."""
+    if acc is None or "왼눈" not in inp.regions or "오른눈" not in inp.regions or "얼굴윤곽" not in inp.regions:
+        return None
+    a8 = acc if acc.dtype == np.uint8 else to_u8(acc)
+    m = cv2.resize(warp_crop(a8, inp.box, border=cv2.BORDER_CONSTANT), (MAP_W, MAP_H), interpolation=cv2.INTER_AREA) > 127
+    face = np.asarray(inp.regions["얼굴윤곽"], np.float64) * 0.5
+    fw = float(np.ptp(face[:, 0]))
+    ey = float(np.concatenate([inp.regions["왼눈"], inp.regions["오른눈"]])[:, 1].mean()) * 0.5
+    band = np.zeros_like(m)
+    y0, y1 = int(max(0, ey - 0.35 * fw)), int(min(MAP_H, ey + 0.35 * fw))
+    x0, x1 = int(max(0, face[:, 0].min() - 0.1 * fw)), int(min(MAP_W, face[:, 0].max() + 0.1 * fw))
+    band[y0:y1, x0:x1] = True
+    if (m & band).sum() < GLASS_MIN * fw * fw:
+        return None
+    zone = np.zeros((MAP_H, MAP_W), np.uint8)
+    zone[int(max(0, ey - 0.3 * fw)):int(min(MAP_H, ey + 0.3 * fw)), x0:x1] = 255
+    return _soft(zone, 0, 0.05 * fw).astype(np.float32)
 
 
 # ---------------------------------------------------------------- 사진에 적용
