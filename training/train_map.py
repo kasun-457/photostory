@@ -29,7 +29,7 @@ import torch.nn.functional as F
 from torch.utils.data import DataLoader
 
 from .dataset import MapDataset, list_items
-from .model import CorrectionMapNet, apply_maps
+from .model import apply_maps, build
 from .safety import DEFAULT_SOURCE, DEFAULT_WORK, check_output
 
 LAMBDA = dict(flow=0.1, alpha=1.0, gain=4.0, fill=0.2, recon=5.0)
@@ -44,10 +44,12 @@ def full_flow(flow: torch.Tensor, b: dict) -> torch.Tensor:
     return flow + b["head"] if "head" in b else flow
 
 
-def losses(pred: dict, b: dict, lam: dict | None = None, ms: int = 1, bg: float = 0.0) -> dict[str, torch.Tensor]:
+def losses(pred: dict, b: dict, lam: dict | None = None, ms: int = 1, bg: float = 0.0,
+           face_w: float = 0.0) -> dict[str, torch.Tensor]:
     """ms: 결과 손실을 1, 1/2, 1/4 … 해상도 몇 단계에서 볼지 (v2: 3). 줄인 해상도에서도 비교하면
     유동화가 크게 틀렸을 때도 기울기가 닿는다 (grid_sample 기울기는 이웃 화소만 봄).
-    bg: 사람 영역 밖 유동화를 0으로 당기는 무게 (v1 미리보기의 배경 띠)."""
+    bg: 사람 영역 밖 유동화를 0으로 당기는 무게 (v1 미리보기의 배경 띠).
+    face_w (v4): 결과 손실에서 얼굴 안(aux 0 = 얼굴윤곽)을 1+face_w배로. 성현님이 보는 곳은 얼굴 (하이라이트·윤곽)."""
     lam = lam or LAMBDA
     m = b["region"]
     out = {}
@@ -60,6 +62,8 @@ def losses(pred: dict, b: dict, lam: dict | None = None, ms: int = 1, bg: float 
     out["fill"] = masked_mean(bce, m)
     rec = apply_maps(b["rgb"], b["s1"], full_flow(pred["flow"], b), b["affine"], pred["gain"], pred["alpha"])
     rm = m * (1 - b["fill"])
+    if face_w:
+        rm = rm * (1 + face_w * b["aux"][:, :1])
     rl = []
     for i in range(ms):
         k = 2 ** i
@@ -83,7 +87,7 @@ def evaluate(net, loader, device, max_batches: int = 0) -> dict[str, float]:
             break
         b = {k: v.to(device, non_blocking=True) for k, v in b.items()}
         with torch.autocast("cuda", dtype=torch.bfloat16, enabled=device == "cuda"):
-            pred = net(b["rgb"], b["aux"])
+            pred = net(b["rgb"], b["aux"], b["year"])
         pred = {k: v.float() for k, v in pred.items()}
         ls = losses(pred, b)
         m = b["region"] * (1 - b["fill"])
@@ -91,7 +95,10 @@ def evaluate(net, loader, device, max_batches: int = 0) -> dict[str, float]:
         vals = {k: float(v) for k, v in ls.items()}
         vals["err_raw"] = err(b["rgb"])
         vals["err_target"] = err(apply_maps(b["rgb"], b["s1"], full_flow(b["flow"], b), b["affine"], b["gain"], b["alpha"]))
-        vals["err_pred"] = err(apply_maps(b["rgb"], b["s1"], full_flow(pred["flow"], b), b["affine"], pred["gain"], pred["alpha"]))
+        out_p = apply_maps(b["rgb"], b["s1"], full_flow(pred["flow"], b), b["affine"], pred["gain"], pred["alpha"])
+        vals["err_pred"] = err(out_p)
+        fm = m * b["aux"][:, :1]
+        vals["err_face"] = float(masked_mean((out_p - b["ret"]).abs().mean(1, keepdim=True), fm)) * 255
         for k, v in vals.items():
             acc[k] = acc.get(k, 0.0) + v
         n += 1
@@ -108,7 +115,7 @@ def save_previews(net, ds: MapDataset, keys: list[str], device, path: Path) -> N
         s = ds.load(k)
         b = {n: v[None].to(device) for n, v in s.items()}
         with torch.autocast("cuda", dtype=torch.bfloat16, enabled=device == "cuda"):
-            p = net(b["rgb"], b["aux"])
+            p = net(b["rgb"], b["aux"], b["year"])
         p = {n: v.float() for n, v in p.items()}
         rec = apply_maps(b["rgb"], b["s1"], full_flow(p["flow"], b), b["affine"], p["gain"], p["alpha"])
         img = lambda t: (t[0].permute(1, 2, 0).clamp(0, 1).cpu().numpy() * 255).astype(np.uint8)  # noqa: E731
@@ -141,7 +148,14 @@ def main(argv=None) -> int:
                     help="v3: 머리 통째 회전·이동(head_labels.npz)을 배치처럼 주어진 것으로 (정답 유동화에서 뺌)")
     ap.add_argument("--init", type=Path, default=None, help="처음 값으로 쓸 다른 학습의 .pt (이어 하기가 아닐 때)")
     ap.add_argument("--resume", action="store_true")
+    ap.add_argument("--subset", type=int, default=0, help="학습 짝을 고르게 N개만 (외우기 시험 등)")
+    ap.add_argument("--val-train", action="store_true", help="검증을 학습 짝으로 (외우기 시험: 모델이 얼마나 맞출 수 있나)")
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--widths", default="", help="v4: 층 너비 (쉼표). 비우면 v1 크기 16,48,96,192,256")
+    ap.add_argument("--attn", type=int, default=2, help="가운데 주의 층 수 (v1 2)")
+    ap.add_argument("--year", action="store_true", help="v4: 보정한 해를 입력으로")
+    ap.add_argument("--face-w", type=float, default=0.0, help="v4: 결과 손실 얼굴 무게 더하기 (v1 0)")
+    ap.add_argument("--drop-bad", action="store_true", help="v4: 정답 지도로도 설명 안 되는 짝(위 2%%) 학습에서 뺌")
     a = ap.parse_args(argv)
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
@@ -158,6 +172,16 @@ def main(argv=None) -> int:
         cut = max(20, len(train_keys) // 20)
         train_keys, val_keys = train_keys[:-cut], train_keys[-cut:]
         print(f"검증 짝이 아직 적어서 학습 쪽 {cut}쌍을 검증으로 씀", flush=True)
+    if a.drop_bad:
+        from .dataset import bad_pairs
+        bad = bad_pairs(work)
+        n0 = len(train_keys)
+        train_keys = [k for k in train_keys if k not in bad]
+        print(f"설명 안 되는 짝 {n0 - len(train_keys)}개 뺌", flush=True)
+    if a.subset:
+        train_keys = train_keys[::max(1, len(train_keys) // a.subset)][:a.subset]
+    if a.val_train:
+        val_keys = list(train_keys)
     print(f"학습 {len(train_keys)} / 검증 {len(val_keys)}", flush=True)
     head = None
     if a.head_given:
@@ -170,7 +194,8 @@ def main(argv=None) -> int:
                     persistent_workers=a.workers > 0)
     vl = DataLoader(va, a.batch, shuffle=False, num_workers=a.workers, pin_memory=True)
 
-    net = CorrectionMapNet().to(device)
+    net = build(vars(a), checkpoint=True).to(device)
+    print(f"모델 매개변수 {sum(p.numel() for p in net.parameters()) / 1e6:.1f}M", flush=True)
     lam = LAMBDA | {"flow": a.flow_w}
     if a.init and not (a.resume and (run / "last.pt").exists()):
         net.load_state_dict(torch.load(a.init, map_location=device)["model"])
@@ -199,9 +224,9 @@ def main(argv=None) -> int:
         for b in tl:
             b = {k: v.to(device, non_blocking=True) for k, v in b.items()}
             with torch.autocast("cuda", dtype=torch.bfloat16, enabled=device == "cuda"):
-                pred = net(b["rgb"], b["aux"])
+                pred = net(b["rgb"], b["aux"], b["year"])
             pred = {k: v.float() for k, v in pred.items()}
-            ls = losses(pred, b, lam, a.ms_recon, a.bg_flow_w)
+            ls = losses(pred, b, lam, a.ms_recon, a.bg_flow_w, a.face_w)
             opt.zero_grad(set_to_none=True)
             ls["total"].backward()
             torch.nn.utils.clip_grad_norm_(net.parameters(), 1.0)
@@ -219,7 +244,7 @@ def main(argv=None) -> int:
             if step % a.val_every == 0 or step == a.steps:
                 ev = evaluate(net, vl, device, a.val_batches)
                 print(f"  검증 {step}: 결과 오차 원본 {ev['err_raw']:.2f} → 정답 지도 {ev['err_target']:.2f}"
-                      f" / 예측 지도 {ev['err_pred']:.2f}  (손실 {ev['total']:.4f})", flush=True)
+                      f" / 예측 지도 {ev['err_pred']:.2f} (얼굴 {ev['err_face']:.2f})  (손실 {ev['total']:.4f})", flush=True)
                 row = {"step": step, **ev}
                 if logw is None:
                     logw = csv.DictWriter(logf, fieldnames=list(row))

@@ -25,7 +25,7 @@ import torch
 import torch.nn.functional as F
 
 from .inpaint_model import FourierUnit, InpaintNet
-from .model import CorrectionMapNet
+from .model import build
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_OUT = ROOT / "photostory" / "models" / "files"
@@ -119,7 +119,7 @@ def sha256(p: Path) -> str:
 def export_map(ck_path: Path, out: Path) -> dict:
     import onnxruntime as ort
     ck = torch.load(ck_path, map_location="cpu", weights_only=False)
-    net = CorrectionMapNet(checkpoint=False).eval()
+    net = build(ck.get("args"), checkpoint=False).eval()     # v4: 해 입력은 YEAR_APP(최신)으로 고정해 내보냄
     net.load_state_dict(ck["model"])
     wrap = MapWrap(net).eval()
     g = torch.Generator().manual_seed(0)
