@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import argparse
+import copy
 import csv
 import math
 import random
@@ -158,6 +159,8 @@ def main(argv=None) -> int:
     ap.add_argument("--face-w", type=float, default=0.0, help="v4: 결과 손실 얼굴 무게 더하기 (v1 0)")
     ap.add_argument("--psd-fill", action="store_true",
                     help="v4 메움: 수정과정.psd 짝만, 메움 정답을 칠한 곳(psd_paint)으로, 마지막 층(head)만 학습")
+    ap.add_argument("--ema", type=float, default=0.0, help="v5: 가중치 이동 평균 (예 0.999). 검증·저장은 평균 가중치로")
+    ap.add_argument("--recon-w", type=float, default=LAMBDA["recon"], help="v5: 결과 손실 무게 (v1~v4 5)")
     ap.add_argument("--drop-bad", action="store_true", help="v4: 정답 지도로도 설명 안 되는 짝(위 2%%) 학습에서 뺌")
     a = ap.parse_args(argv)
     if hasattr(sys.stdout, "reconfigure"):
@@ -203,7 +206,7 @@ def main(argv=None) -> int:
 
     net = build(vars(a), checkpoint=True).to(device)
     print(f"모델 매개변수 {sum(p.numel() for p in net.parameters()) / 1e6:.1f}M", flush=True)
-    lam = LAMBDA | {"flow": a.flow_w}
+    lam = LAMBDA | {"flow": a.flow_w, "recon": a.recon_w}
     if a.init and not (a.resume and (run / "last.pt").exists()):
         net.load_state_dict(torch.load(a.init, map_location=device)["model"])
         print(f"처음 값: {a.init}", flush=True)
@@ -218,9 +221,16 @@ def main(argv=None) -> int:
     sched = torch.optim.lr_scheduler.LambdaLR(
         opt, lambda s: min(1.0, (s + 1) / max(warm, 1)) * 0.5 * (1 + math.cos(math.pi * min(s, a.steps) / a.steps)))
     step, best = 0, float("inf")
+    ema = None
+    if a.ema:
+        ema = copy.deepcopy(net).eval()
+        for p_ in ema.parameters():
+            p_.requires_grad_(False)
     if a.resume and (run / "last.pt").exists():
         ck = torch.load(run / "last.pt", map_location=device)
-        net.load_state_dict(ck["model"])
+        net.load_state_dict(ck.get("raw", ck["model"]))
+        if ema is not None:
+            ema.load_state_dict(ck["model"])
         opt.load_state_dict(ck["opt"])
         sched.load_state_dict(ck["sched"])
         step, best = ck["step"], ck.get("best", best)
@@ -247,6 +257,13 @@ def main(argv=None) -> int:
             opt.step()
             sched.step()
             step += 1
+            if ema is not None:
+                with torch.no_grad():
+                    d = min(a.ema, (1 + step) / (10 + step))
+                    for pe, p_ in zip(ema.parameters(), net.parameters()):
+                        pe.lerp_(p_, 1 - d)
+                    for be, b_ in zip(ema.buffers(), net.buffers()):
+                        be.copy_(b_)
             for k, v in ls.items():
                 run_acc[k] = run_acc.get(k, 0.0) + float(v)
             run_n += 1
@@ -256,7 +273,8 @@ def main(argv=None) -> int:
                 print(f"[{step}/{a.steps}] {msg}  lr {sched.get_last_lr()[0]:.1e}  {el / 50:.2f}초/걸음", flush=True)
                 t0, run_acc, run_n = time.perf_counter(), {}, 0
             if step % a.val_every == 0 or step == a.steps:
-                ev = evaluate(net, vl, device, a.val_batches)
+                evnet = ema if ema is not None else net
+                ev = evaluate(evnet, vl, device, a.val_batches)
                 print(f"  검증 {step}: 결과 오차 원본 {ev['err_raw']:.2f} → 정답 지도 {ev['err_target']:.2f}"
                       f" / 예측 지도 {ev['err_pred']:.2f} (얼굴 {ev['err_face']:.2f})  (손실 {ev['total']:.4f})", flush=True)
                 row = {"step": step, **ev}
@@ -266,13 +284,15 @@ def main(argv=None) -> int:
                         logw.writeheader()
                 logw.writerow(row)
                 logf.flush()
-                ck = dict(model=net.state_dict(), opt=opt.state_dict(), sched=sched.state_dict(), step=step,
+                ck = dict(model=evnet.state_dict(), opt=opt.state_dict(), sched=sched.state_dict(), step=step,
                           best=min(best, ev[crit]), args={k: str(v) if isinstance(v, Path) else v for k, v in vars(a).items()})
+                if ema is not None:
+                    ck["raw"] = net.state_dict()
                 torch.save(ck, run / "last.pt")
                 if ev[crit] < best:
                     best = ev[crit]
                     torch.save(ck, run / "best.pt")
-                save_previews(net, va, preview_keys, device, run / "previews" / f"{step:06d}.jpg")
+                save_previews(evnet, va, preview_keys, device, run / "previews" / f"{step:06d}.jpg")
             if step >= a.steps:
                 break
     logf.close()

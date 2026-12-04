@@ -141,7 +141,7 @@ class MapDataset(Dataset):
                  flow=flow, alpha=t["alpha"].astype(np.float32) / 255,
                  gain=t["gain"].astype(np.float32), fill=fill,
                  region=t["region"].astype(np.float32) / 255)
-        if self.psd_fill:
+        if getattr(self, "psd_fill", False):
             with np.load(self.work / "psd_paint" / f"{key}.npz") as pp:
                 d["fill_psd"] = pp["paint"].reshape(H, 2, W, 2).max(axis=(1, 3)).astype(np.float32) / 255
         if self.head is not None:
