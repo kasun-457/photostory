@@ -160,6 +160,7 @@ def main(argv=None) -> int:
     ap.add_argument("--psd-fill", action="store_true",
                     help="v4 메움: 수정과정.psd 짝만, 메움 정답을 칠한 곳(psd_paint)으로, 마지막 층(head)만 학습")
     ap.add_argument("--ema", type=float, default=0.0, help="v5: 가중치 이동 평균 (예 0.999). 검증·저장은 평균 가중치로")
+    ap.add_argument("--lam", default="", help="v5: 손실 무게 덮어쓰기 (예 alpha=0.3,gain=1)")
     ap.add_argument("--recon-w", type=float, default=LAMBDA["recon"], help="v5: 결과 손실 무게 (v1~v4 5)")
     ap.add_argument("--drop-bad", action="store_true", help="v4: 정답 지도로도 설명 안 되는 짝(위 2%%) 학습에서 뺌")
     a = ap.parse_args(argv)
@@ -207,6 +208,10 @@ def main(argv=None) -> int:
     net = build(vars(a), checkpoint=True).to(device)
     print(f"모델 매개변수 {sum(p.numel() for p in net.parameters()) / 1e6:.1f}M", flush=True)
     lam = LAMBDA | {"flow": a.flow_w, "recon": a.recon_w}
+    for kv in filter(None, a.lam.split(",")):
+        k_, v_ = kv.split("=")
+        lam[k_.strip()] = float(v_)
+    print("손실 무게", lam, flush=True)
     if a.init and not (a.resume and (run / "last.pt").exists()):
         net.load_state_dict(torch.load(a.init, map_location=device)["model"])
         print(f"처음 값: {a.init}", flush=True)
