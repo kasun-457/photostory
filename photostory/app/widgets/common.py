@@ -8,6 +8,7 @@ from PySide6.QtWidgets import (QGridLayout, QHBoxLayout, QLabel, QPushButton, QS
                                QSpinBox, QWidget)
 
 from ...core.session import LEVELS, PARTS, Strength
+from ..style import px
 
 
 def to_qimage(rgb: np.ndarray) -> QImage:
@@ -35,7 +36,7 @@ class ImageView(QWidget):
         self._zoom = 1.0
         self._pan = QPointF(0, 0)
         self._drag: QPointF | None = None
-        self.setMinimumSize(120, 120)
+        self.setMinimumSize(px(120), px(120))
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
 
     def set_image(self, rgb: np.ndarray | None) -> None:
@@ -241,7 +242,7 @@ class BrushImageView(ImageView):
         return r.left() + self.split * r.width()
 
     def _near_split(self, pos) -> bool:
-        return self.comparing and abs(pos.x() - self._split_x()) <= 10
+        return self.comparing and abs(pos.x() - self._split_x()) <= px(10)
 
     def enterEvent(self, e):
         self.setFocus(Qt.FocusReason.MouseFocusReason)
@@ -351,9 +352,9 @@ class BrushImageView(ImageView):
             cy = r.center().y()
             p.setBrush(QColor(31, 111, 235))
             p.setPen(QPen(QColor(255, 255, 255), 2))
-            p.drawEllipse(QPointF(x, cy), 11, 11)
+            p.drawEllipse(QPointF(x, cy), px(11), px(11))
             p.setPen(QColor(255, 255, 255))
-            p.drawText(QRectF(x - 11, cy - 11, 22, 22), Qt.AlignmentFlag.AlignCenter, "⇔")
+            p.drawText(QRectF(x - px(11), cy - px(11), px(22), px(22)), Qt.AlignmentFlag.AlignCenter, "⇔")
             if self.split > 0.12:
                 self._tag(p, QPointF(max(r.left(), 0) + 8, max(r.top(), 0) + 8), "원본")
             if self.split < 0.88:
@@ -410,7 +411,7 @@ class FineSlider(QWidget):
         lay = QHBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         self.name = QLabel(label)
-        self.name.setMinimumWidth(70)
+        self.name.setMinimumWidth(px(70))
         self.slider = _Slider(Qt.Orientation.Horizontal)
         self.slider.setRange(lo, hi)
         self.slider.setValue(default)
@@ -428,7 +429,7 @@ class FineSlider(QWidget):
             lay.addWidget(QLabel(ends[1]))
         lay.addWidget(self.spin)
         self.text = QLabel("")
-        self.text.setMinimumWidth(64)
+        self.text.setMinimumWidth(px(64))
         self.text.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         lay.addWidget(self.text)
         self.spin.setVisible(fmt is None)
@@ -517,7 +518,7 @@ class _Slider(QSlider):
         p = QPainter(self)
         p.setPen(QPen(QColor(120, 120, 120), 1))
         span = self.maximum() - self.minimum()
-        handle = 16
+        handle = px(14) + 4   # 손잡이 너비 (style.py) + 테두리
         for t in self.ticks:
             x = handle / 2 + (t - self.minimum()) / span * (self.width() - handle)
             p.drawLine(int(x), self.height() - 4, int(x), self.height())

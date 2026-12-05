@@ -7,6 +7,7 @@ from PySide6.QtWidgets import (QCheckBox, QDialog, QDialogButtonBox, QFileDialog
                                QLineEdit, QMessageBox, QPushButton, QVBoxLayout, QWidget)
 
 from ..core.export import Conflict
+from .style import px
 
 
 class OutputFolderDialog(QDialog):
@@ -32,7 +33,7 @@ class OutputFolderDialog(QDialog):
         bb.accepted.connect(self._accept)
         bb.rejected.connect(self.reject)
         lay.addWidget(bb)
-        self.resize(560, 0)
+        self.resize(px(600), 0)
 
     def _browse(self) -> None:
         d = QFileDialog.getExistingDirectory(self, "출력 폴더", self.path.text())

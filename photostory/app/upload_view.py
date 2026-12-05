@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (QFileDialog, QFrame, QHBoxLayout, QLabel, QPushBu
                                QWidget)
 
 from ..core.io.imageio import SUPPORTED_EXTS, is_supported, read_thumbnail
+from .style import px
 from .widgets.common import ImageView
 
 FILTER = "사진 (" + " ".join(f"*{e}" for e in sorted(SUPPORTED_EXTS)) + ")"
@@ -42,7 +43,7 @@ class PhotoSlot(QFrame):
         self.clear_btn = QPushButton("✕")
         self.clear_btn.setObjectName("clearX")
         self.clear_btn.setToolTip("비우기")
-        self.clear_btn.setFixedSize(30, 30)
+        self.clear_btn.setFixedSize(px(30), px(30))
         self.clear_btn.clicked.connect(self.clear)
         self.clear_btn.setVisible(False)
         top.addWidget(self.title)
@@ -106,11 +107,21 @@ class UploadView(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setAcceptDrops(True)
-        outer = QVBoxLayout(self)
+        # 증명사진은 세로라 칸이 가로로 끝까지 늘어나면 빈 곳만 넓다: 가운데 최대 너비 안에 둔다
+        page = QHBoxLayout(self)
+        page.setContentsMargins(px(24), px(12), px(24), px(16))
+        col = QWidget()
+        col.setMaximumWidth(px(1500))
+        page.addStretch(1)
+        page.addWidget(col, 100)
+        page.addStretch(1)
+        outer = QVBoxLayout(col)
+        outer.setContentsMargins(0, px(12), 0, 0)
         self.title = QLabel("② 사진 업로드")
         self.title.setObjectName("title")
         outer.addWidget(self.title)
         row = QHBoxLayout()
+        row.setSpacing(px(12))
         self.original = PhotoSlot("원본 (안경 벗은 사진)")
         self.glasses = PhotoSlot("안경 쓴 사진")
         self.swap_btn = QPushButton("⇄ 칸 바꾸기")
@@ -124,7 +135,8 @@ class UploadView(QWidget):
         back.clicked.connect(self.back_clicked)
         self.start_btn = QPushButton("시작 →")
         self.start_btn.setObjectName("primary")
-        self.start_btn.setMinimumHeight(40)
+        self.start_btn.setMinimumHeight(px(50))
+        self.start_btn.setMinimumWidth(px(180))
         self.start_btn.clicked.connect(self.start_clicked)
         btns.addWidget(back)
         btns.addStretch()

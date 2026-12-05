@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QFrame, QGrid
 
 from ..core.session import Session, Stroke
 from ..core.specs import Spec
+from .style import px
 from .widgets.common import BrushImageView, FineSlider, ImageView, StrengthPanel
 
 GREEN, ORANGE = "#2e7d32", "#e65100"
@@ -117,7 +118,7 @@ class Thumb(QFrame):
         lay.setContentsMargins(4, 4, 4, 4)
         lay.setSpacing(2)
         self.view = ImageView("")
-        self.view.setMinimumSize(80, 90)
+        self.view.setMinimumSize(px(80), px(90))
         self.view.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self.caption = QLabel(caption)
         self.caption.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -161,6 +162,7 @@ class ResultView(QWidget):
         self._export_state = "idle"
 
         outer = QVBoxLayout(self)
+        outer.setContentsMargins(px(16), px(8), px(16), px(12))
         top = QHBoxLayout()
         self.title = QLabel("④ 결과")
         self.title.setObjectName("title")
@@ -182,6 +184,7 @@ class ResultView(QWidget):
         outer.addLayout(top)
 
         body = QHBoxLayout()
+        body.setSpacing(px(16))
         left = QVBoxLayout()
 
         # 큰 화면 + 진행 표시(겹쳐 그림)
@@ -214,7 +217,7 @@ class ResultView(QWidget):
         self.thumb_row.setSpacing(6)
         tw = QWidget()
         tw.setLayout(self.thumb_row)
-        tw.setFixedHeight(150)
+        tw.setFixedHeight(px(160))
         left.addWidget(tw)
         self.thumbs: dict[str, Thumb] = {}
 
@@ -240,11 +243,12 @@ class ResultView(QWidget):
         # 오른쪽: 규격 맞춤 + 전문가 조정
         side = QScrollArea()
         side.setWidgetResizable(True)
-        side.setFixedWidth(380)
+        side.setFixedWidth(px(400))
         side.setFrameShape(QFrame.Shape.NoFrame)
         sw = QWidget()
         sl = QVBoxLayout(sw)
-        sl.setContentsMargins(0, 0, 4, 0)
+        sl.setContentsMargins(0, 0, px(6), 0)
+        sl.setSpacing(px(10))
         g0 = QGroupBox("규격 맞춤")
         g0l = QVBoxLayout(g0)
         self.fit = QLabel("")
@@ -297,8 +301,8 @@ class ResultView(QWidget):
         nxt.clicked.connect(self.next_customer)
         self.export_btn = QPushButton("출력")
         self.export_btn.setObjectName("primary")
-        self.export_btn.setMinimumHeight(44)
-        self.export_btn.setMinimumWidth(180)
+        self.export_btn.setMinimumHeight(px(50))
+        self.export_btn.setMinimumWidth(px(220))
         self.export_btn.clicked.connect(self.export_clicked)
         btns.addWidget(back)
         btns.addWidget(nxt)

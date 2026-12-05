@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (QButtonGroup, QFormLayout, QGridLayout, QHBoxLayo
 
 from ..core.session import LEVELS, Customer, Gender, Strength
 from ..core.specs import Spec, SpecRegistry
+from .style import px
 
 MAIN_SPECS = ("half", "id_card", "passport", "toeic")   # 자주 쓰는 규격: 위 줄
 
@@ -29,7 +30,7 @@ class ChoiceButtons(QWidget):
         for text, val in items:
             b = QPushButton(text)
             b.setCheckable(True)
-            b.setMinimumHeight(40)
+            b.setMinimumHeight(px(44))
             b.setObjectName("choice")
             self.group.addButton(b)
             lay.addWidget(b)
@@ -68,7 +69,7 @@ class SpecTile(QPushButton):
         self.setText(f"{short}\n{sub}")
         self.setCheckable(True)
         self.setObjectName("tileBig" if big else "tile")
-        self.setMinimumHeight(64 if big else 50)
+        self.setMinimumHeight(px(74) if big else px(56))
         self.setToolTip(f"{spec.name} ({w:g}×{h:g}cm, 배경 {spec.background})")
         self.spec_id = spec.id
 
@@ -82,19 +83,28 @@ class CustomerView(QWidget):
         self.customer = Customer()
         self.tiles: dict[str, SpecTile] = {}
 
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(24, 12, 24, 16)
+        # 넓은 모니터에서 버튼이 끝까지 늘어나지 않게 가운데 한 줄(최대 너비)에 모은다
+        page = QHBoxLayout(self)
+        page.setContentsMargins(px(24), px(12), px(24), px(16))
+        col = QWidget()
+        col.setMaximumWidth(px(1180))
+        page.addStretch(1)
+        page.addWidget(col, 100)
+        page.addStretch(1)
+        outer = QVBoxLayout(col)
+        outer.setContentsMargins(0, px(12), 0, 0)
         title = QLabel("① 손님 정보")
         title.setObjectName("title")
         outer.addWidget(title)
 
         form = QFormLayout()
         form.setLabelAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        form.setVerticalSpacing(14)
-        form.setHorizontalSpacing(16)
+        form.setVerticalSpacing(px(18))
+        form.setHorizontalSpacing(px(20))
         self.name = QLineEdit()
         self.name.setPlaceholderText("예: 홍길동")
-        self.name.setMinimumHeight(36)
+        self.name.setMinimumHeight(px(40))
+        self.name.setMaximumWidth(px(420))
         self.name.returnPressed.connect(self._next)
         self.name.textChanged.connect(self._update_next)
         form.addRow("이름", self.name)
@@ -105,7 +115,7 @@ class CustomerView(QWidget):
         self.main_grid = QGridLayout()
         self.other_grid = QGridLayout()
         for g in (self.main_grid, self.other_grid):
-            g.setSpacing(6)
+            g.setSpacing(px(8))
         self.other_label = QLabel("비자·기타")
         self.other_label.setObjectName("sub")
         pl.addLayout(self.main_grid)
@@ -124,7 +134,7 @@ class CustomerView(QWidget):
         self.levels.changed.connect(self._on_level)
         form.addRow("보정 강도", self.levels)
         outer.addLayout(form)
-        outer.addStretch(1)
+        outer.addSpacing(px(20))
 
         btns = QHBoxLayout()
         btns.addStretch()
@@ -133,10 +143,12 @@ class CustomerView(QWidget):
         btns.addWidget(self.hint)
         self.next_btn = QPushButton("다음 →")
         self.next_btn.setObjectName("primary")
-        self.next_btn.setMinimumHeight(44)
+        self.next_btn.setMinimumHeight(px(50))
+        self.next_btn.setMinimumWidth(px(180))
         self.next_btn.clicked.connect(self._next)
         btns.addWidget(self.next_btn)
-        outer.addLayout(btns)
+        outer.addLayout(btns)               # [다음]은 입력 칸 바로 아래 (화면 맨 아래 구석이 아니라)
+        outer.addStretch(1)
 
     # ---- 바깥에서 호출
     def reset(self, default_strength: Strength, last_purposes: list[str]) -> None:

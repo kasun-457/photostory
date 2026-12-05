@@ -20,6 +20,7 @@ from .dialogs import OutputFolderDialog, ask_conflict
 from .result_view import ResultView
 from .settings import AppSettings
 from .settings_view import SettingsDialog
+from .style import px
 from .upload_view import UploadView
 from .workers import Runner
 
@@ -30,7 +31,8 @@ class MainWindow(QMainWindow):
     def __init__(self, hub: ModelHub | None = None, settings: AppSettings | None = None):
         super().__init__()
         self.setWindowTitle("사진이야기 증명사진 보정")
-        self.resize(1280, 860)
+        self.setMinimumSize(px(1000), px(680))
+        self.resize(px(1280), px(860))           # 최대화를 풀었을 때 크기 (켤 때는 최대화)
         self.settings = settings or AppSettings.load()
         self.specs = SpecRegistry(self.settings.specs_dir, set(self.settings.hidden_specs))
         self.hub = hub or ModelHub()
@@ -93,6 +95,8 @@ class MainWindow(QMainWindow):
             self.customer_view.reload_specs()
             if self.stack.currentWidget() is self.result_view:
                 self.on_params(True)
+            if d.scale_changed:
+                QMessageBox.information(self, "화면 배율", "화면 배율은 프로그램을 다시 켜면 바뀝니다.")
 
     # ---------------------------------------------------------------- ① → ②
     def request_next_customer(self) -> None:

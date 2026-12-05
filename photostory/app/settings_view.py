@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (QCheckBox, QColorDialog, QComboBox, QDialog, QDia
 from ..core.session import LEVELS, Strength
 from ..core.specs import Spec, SpecRegistry
 from ..steps import default_steps
+from . import style
 from .settings import AppSettings
 from .widgets.common import StrengthPanel
 
@@ -111,7 +112,8 @@ class SettingsDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle("설정")
         self.settings, self.specs = settings, specs
-        self.resize(640, 560)
+        self.resize(style.px(680), style.px(620))
+        self.scale_changed = False
         tabs = QTabWidget()
 
         # 일반
@@ -144,6 +146,16 @@ class SettingsDialog(QDialog):
         self.auto_start = QCheckBox("사진을 넣고 얼굴 확인이 끝나면 바로 시작")
         self.auto_start.setChecked(settings.auto_start)
         gf.addRow("사진 업로드", self.auto_start)
+        self.ui_scale = QComboBox()
+        for text, val in style.SCALE_CHOICES:
+            self.ui_scale.addItem(text, val)
+        i = self.ui_scale.findData(float(settings.ui_scale))
+        if i < 0:
+            self.ui_scale.addItem(f"{settings.ui_scale:.0%}", float(settings.ui_scale))
+            i = self.ui_scale.count() - 1
+        self.ui_scale.setCurrentIndex(i)
+        gf.addRow("화면 배율", self.ui_scale)
+        gf.addRow("", QLabel(f"글자·버튼 크기. 지금 {style.SCALE:.0%} · 다시 켜면 적용됩니다."))
         self._gf = gf
         gf.addRow("A4 라벨 글꼴", frow)
         gf.addRow("", QLabel("무료 오픈 글꼴(.ttf/.otf)을 고르세요."))
@@ -277,6 +289,9 @@ class SettingsDialog(QDialog):
         s.default_level = self.level.currentText()
         s.default_parts = dict(self.default_strength.values)
         s.auto_start = self.auto_start.isChecked()
+        scale = float(self.ui_scale.currentData())
+        self.scale_changed = scale != s.ui_scale
+        s.ui_scale = scale
         font = self.font.text().strip()
         if font and not Path(font).exists():
             QMessageBox.warning(self, "설정", "글꼴 파일을 찾을 수 없습니다")

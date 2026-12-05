@@ -10,13 +10,15 @@ def main() -> int:
     from PySide6.QtWidgets import QApplication
 
     from .app.main_window import MainWindow
-    from .app.style import STYLE
+    from .app.settings import AppSettings
+    from .app.style import set_scale
 
     app = QApplication(sys.argv)
     app.setApplicationName("PhotoStory")
-    app.setStyleSheet(STYLE)
-    w = MainWindow()
-    w.show()
+    settings = AppSettings.load()
+    set_scale(app, settings.ui_scale)        # 화면을 만들기 전에 (모니터 크기에 맞춘 글자·버튼 크기)
+    w = MainWindow(settings=settings)
+    w.showMaximized()
     return app.exec()
 
 
