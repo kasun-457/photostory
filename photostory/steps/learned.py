@@ -56,7 +56,7 @@ def _sym(t, p, gender, cx) -> dict[str, float]:
 class LearnedMapStep(Step):
     id = "learned_map"
     title = "학습 보정 (보정 지도·부분 채우기)"
-    param_keys = tuple(f"strength.{k}" for k in PART_KEYS) + ("map_mode", "gender")
+    param_keys = tuple(f"strength.{k}" for k in PART_KEYS) + ("map_mode", "gender", "learned_version")
     cache = True
 
     def __init__(self) -> None:
@@ -85,11 +85,15 @@ class LearnedMapStep(Step):
             cm, seg = self._models()
             box = LM.crop_box(frame.points)
             cache = analysis.extra.setdefault("learned_cache", {}) if analysis is not None else {}
-            key = (frame.image.shape, box.key())
+            version = str(params.get("learned_version", "") or "")
+            mpath = self.hub.learned_path(version)
+            if version and mpath == self.hub.file_path("correction_map"):
+                frame.notes.append(f"학습 보정: 고른 버전 {version}의 모델 파일이 없어 기본 모델로 보정함")
+            key = (frame.image.shape, box.key(), str(mpath))
             with self._lock:
                 if key not in cache:
                     inp = LM.build_input(frame.image, frame.points, frame.regions, seg.segment)
-                    maps = cm.predict(inp.rgb, inp.aux)
+                    maps = cm.predict(inp.rgb, inp.aux, mpath)
                     inp.aux = None                       # 다 쓴 입력은 놓아준다
                     prot = LM.glasses_protect(frame.masks.get("장식"), inp)
                     if prot is not None:                 # 안경을 쓴 사진: 테는 움직이지도 흐리지도 않게

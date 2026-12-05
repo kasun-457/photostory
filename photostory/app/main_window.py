@@ -37,7 +37,7 @@ class MainWindow(QMainWindow):
         self.hub.preload()                       # 모델 미리 읽기 (설계서 6-1)
         self.proc = Processor(self.hub, self.specs, self._font())
         self.runner = Runner(threads=3)
-        self.session = Session(map_mode=self.settings.map_mode)
+        self.session = Session(map_mode=self.settings.map_mode, learned_version=self.settings.learned_version)
         self._token = CancelToken()
         self._full_result = None                 # (generation, RenderResult)
         self._pending_export = False
@@ -82,11 +82,12 @@ class MainWindow(QMainWindow):
         return Strength.from_level(self.settings.default_level)
 
     def open_settings(self) -> None:
-        d = SettingsDialog(self.settings, self.specs, self)
+        d = SettingsDialog(self.settings, self.specs, self, self.hub)
         if d.exec():
             self.proc.font = self._font()
             self.session.disabled_steps = set(self.settings.disabled_steps) if self.settings.expert else set()
             self.session.map_mode = self.settings.map_mode
+            self.session.learned_version = self.settings.learned_version
             self.customer_view.expert = self.settings.expert
             self.customer_view.expert_box.setVisible(self.settings.expert)
             self.customer_view.expert_label.setVisible(self.settings.expert)
@@ -102,7 +103,7 @@ class MainWindow(QMainWindow):
         self._token = CancelToken()
         self.proc.clear()
         self.session = Session(disabled_steps=set(self.settings.disabled_steps) if self.settings.expert else set(),
-                               map_mode=self.settings.map_mode)
+                               map_mode=self.settings.map_mode, learned_version=self.settings.learned_version)
         self._full_result = None
         self._pending_export = False
         self.customer_view.reset(self._default_strength(), self.settings.expert, self.settings.last_purposes)

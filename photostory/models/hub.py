@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import importlib
+import json
 import logging
 import threading
 from pathlib import Path
@@ -24,6 +25,13 @@ DEFAULT_FILES = HERE / "files"
 R = TypeVar("R", bound=Role)
 
 
+def _version_key(v: dict):
+    """v5e > v5d > v4 > v1 (숫자 다음 글자). 이름이 이 꼴이 아니면 맨 뒤."""
+    import re
+    m = re.fullmatch(r"v(\d+)([a-z]*)", v["name"])
+    return (1, int(m.group(1)), m.group(2)) if m else (0, 0, v["name"])
+
+
 class ModelMissing(Exception):
     pass
 
@@ -38,6 +46,44 @@ class ModelHub:
 
     def file_path(self, role: str) -> Path:
         return self.files_dir / self.roles[role]["file"]
+
+    # ---------- 학습 모델 버전 (files/learned/{이름}/correction_map.onnx + info.json)
+    def learned_versions(self) -> list[dict]:
+        """고를 수 있는 보정 지도 버전, 새것부터. 각각 {name, note, path}. 기본(files/ 바로 아래 파일)은 넣지 않음."""
+        cfg = self.roles.get("correction_map")
+        root = self.files_dir / "learned"
+        if not cfg or not root.is_dir():
+            return []
+        out = []
+        for d in root.iterdir():
+            f = d / cfg["file"]
+            if not f.is_file():
+                continue
+            info = {}
+            try:
+                info = json.loads((d / "info.json").read_text("utf-8"))
+            except (OSError, ValueError):
+                pass
+            out.append({"name": d.name, "note": str(info.get("note", "")), "path": f,
+                        "exported": str(info.get("exported", ""))})
+        return sorted(out, key=_version_key, reverse=True)
+
+    def learned_default_name(self) -> str:
+        """기본 보정 지도가 어느 학습 결과에서 왔는지 (learned_models.json의 source 폴더 이름, 모르면 빈 문자열)."""
+        try:
+            info = json.loads((self.files_dir / "learned_models.json").read_text("utf-8"))
+            return Path(str(info["correction_map"]["source"]).replace("\\", "/")).parent.name
+        except (OSError, ValueError, KeyError, TypeError):
+            return ""
+
+    def learned_path(self, version: str = "") -> Path:
+        """버전의 보정 지도 파일. 빈 이름이나 없는 버전이면 기본 파일."""
+        base = self.file_path("correction_map")
+        if version:
+            p = self.files_dir / "learned" / version / base.name
+            if p.is_file():
+                return p
+        return base
 
     def missing_files(self, include_optional: bool = False) -> list[str]:
         """빠진 모델 파일. optional 역할(학습 모델: 없으면 규칙 방식으로 감)은 include_optional일 때만."""

@@ -105,6 +105,7 @@ class Session:
     placements: dict[str, Placement] = field(default_factory=dict)
     disabled_steps: set[str] = field(default_factory=set)
     map_mode: str = "rule"     # 보정 방식: "rule"(규칙 단계) / "learned"(학습 모델, 학습설계 3-6)
+    learned_version: str = ""  # 학습 모델 버전 (models/files/learned/{이름}). 비우면 기본
     crease_ref: str = "auto"   # 쌍꺼풀 기준 눈: "auto"(더 또렷한 눈) / "왼눈" / "오른눈" (가이드 §5-3)
     # 안경 복원 붓 (v1.52 '안경수정'): 결과 화면에서 칠한 획. 좌표는 수정본 크기 대비 비율(0~1)
     glasses_strokes: list["Stroke"] = field(default_factory=list)

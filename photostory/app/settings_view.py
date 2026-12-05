@@ -105,7 +105,7 @@ class SpecEditor(QDialog):
 
 
 class SettingsDialog(QDialog):
-    def __init__(self, settings: AppSettings, specs: SpecRegistry, parent=None):
+    def __init__(self, settings: AppSettings, specs: SpecRegistry, parent=None, hub=None):
         super().__init__(parent)
         self.setWindowTitle("설정")
         self.settings, self.specs = settings, specs
@@ -133,10 +133,29 @@ class SettingsDialog(QDialog):
         self.map_mode = QComboBox()
         self.map_mode.addItems(["규칙 방식", "학습 모델"])
         self.map_mode.setCurrentIndex(1 if settings.map_mode == "learned" else 0)
+        # 학습 모델 버전: models/files/learned/{이름}/ (training/export_onnx.py --version). 비우면 기본 파일
+        self.version = QComboBox()
+        base = hub.learned_default_name() if hub is not None else ""
+        self.version.addItem(f"기본 ({base})" if base else "기본", "")
+        self._version_notes = {"": "프로그램에 기본으로 들어 있는 보정 지도"}
+        for v in (hub.learned_versions() if hub is not None else []):
+            self.version.addItem(v["name"], v["name"])
+            self._version_notes[v["name"]] = v["note"]
+        if settings.learned_version and self.version.findData(settings.learned_version) < 0:
+            self.version.addItem(f"{settings.learned_version} (파일 없음)", settings.learned_version)
+            self._version_notes[settings.learned_version] = "모델 파일이 없어 기본으로 보정합니다"
+        self.version.setCurrentIndex(max(0, self.version.findData(settings.learned_version)))
+        self.version_note = QLabel()
+        self.version_note.setWordWrap(True)
+        self.version.currentIndexChanged.connect(self._version_changed)
+        self.map_mode.currentIndexChanged.connect(self._version_changed)
+        self._version_changed()
         gf.addRow("모드", self.mode)
         gf.addRow("보정 방식", self.map_mode)
         gf.addRow("", QLabel("학습 모델: 피부·명암·대칭·마무리·목을 학습한 보정 지도로 합니다.\n"
                              "모델 파일이 없으면 규칙 방식으로 보정합니다."))
+        gf.addRow("학습 모델 버전", self.version)
+        gf.addRow("", self.version_note)
         gf.addRow("기본 보정 강도 (기본 모드)", self.level)
         gf.addRow("기본 부위별 강도 (전문가 모드)", self.parts)
         gf.addRow("A4 라벨 글꼴", frow)
@@ -250,6 +269,12 @@ class SettingsDialog(QDialog):
         if f:
             self.font.setText(f)
 
+    def _version_changed(self, *_):
+        learned = self.map_mode.currentIndex() == 1
+        self.version.setEnabled(learned)
+        self.version_note.setText(self._version_notes.get(self.version.currentData() or "", "") if learned
+                                  else "보정 방식이 학습 모델일 때 씁니다.")
+
     def _outdir(self) -> None:
         d = QFileDialog.getExistingDirectory(self, "출력 폴더", self.outdir.text())
         if d:
@@ -259,6 +284,7 @@ class SettingsDialog(QDialog):
         s = self.settings
         s.expert = self.mode.currentIndex() == 1
         s.map_mode = "learned" if self.map_mode.currentIndex() == 1 else "rule"
+        s.learned_version = self.version.currentData() or ""
         s.default_level = self.level.currentText()
         s.default_parts = dict(self.default_strength.values)
         font = self.font.text().strip()

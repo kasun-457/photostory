@@ -133,6 +133,7 @@ class Processor:
                 "bg_color": background_rgb_for(specs) if specs else (255, 255, 255),
                 "font": str(self.font) if self.font else None,
                 "map_mode": mode,
+                "learned_version": session.learned_version if mode == "learned" else "",
             },
             # 학습 모델이면 규칙 단계 중 학습 보정이 대신하는 것을 끄고, 아니면 학습 보정 단계를 끈다
             disabled=frozenset(session.disabled_steps) | (set(REPLACES) if mode == "learned" else
