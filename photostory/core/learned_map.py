@@ -212,7 +212,40 @@ def part_strengths(inp: MapInput, st: dict[str, float]) -> Strengths:
     # 유동화·톤·피부는 사람 영역(조금 넓힘) 안에서만 (학습 손실도 사람 영역만 봄)
     person = (inp.masks["person"] > 0.5).astype(np.uint8) * 255
     allow = _soft(person, PERSON_GROW * fw, 2 * sig) * inp.masks["valid"]
-    return Strengths(flow * allow, tone * allow, skin * allow, g("hair"), g("skin"))
+    fallow = allow * (1 - inp.masks["protect"]) if "protect" in inp.masks else allow   # 안경 띠 (glasses_protect)
+    # 눈 안(눈동자·흰자)은 밝히거나 스냅숏을 섞지 않는다: 눈동자가 흐려짐 (3-7 성현님 확인). 수정본은 눈동자를 또렷하게 둠
+    eye = np.zeros(shape, np.uint8)
+    for n in ("왼눈", "오른눈"):
+        if n in r:
+            eye |= _poly(shape, r[n])
+    keep = allow * (1 - _soft(eye, 0.01 * fw, 0.01 * fw)) if eye.any() else allow
+    return Strengths(flow * fallow, tone * keep, skin * keep, g("hair"), g("skin"))
+
+
+GLASS_MIN = 0.004         # 안경으로 볼 장식 넓이 (얼굴 폭² 대비). 분할 모델은 가는 테를 조각조각만 잡는다
+
+
+def glasses_protect(acc: np.ndarray | None, inp: MapInput) -> np.ndarray | None:
+    """안경을 쓴 사진이면 안경 띠(눈 높이, 얼굴 폭)에서 유동화를 멈출 지도 (1/2 조각, 0~1), 아니면 None.
+    학습 데이터에서 안경 손님은 손실에서 빠져 모델이 안경을 모른다 → 테 일부만 밀려 끊어진다 (3-7 평가).
+    분할 모델의 '장식'은 가는 테를 조각만 잡으므로 '안경을 썼는지'만 보고, 지키는 곳은 띠 전체로 한다.
+    피부·톤은 그대로 둔다 (테가 흐려지지는 않았음)."""
+    if acc is None or "왼눈" not in inp.regions or "오른눈" not in inp.regions or "얼굴윤곽" not in inp.regions:
+        return None
+    a8 = acc if acc.dtype == np.uint8 else to_u8(acc)
+    m = cv2.resize(warp_crop(a8, inp.box, border=cv2.BORDER_CONSTANT), (MAP_W, MAP_H), interpolation=cv2.INTER_AREA) > 127
+    face = np.asarray(inp.regions["얼굴윤곽"], np.float64) * 0.5
+    fw = float(np.ptp(face[:, 0]))
+    ey = float(np.concatenate([inp.regions["왼눈"], inp.regions["오른눈"]])[:, 1].mean()) * 0.5
+    band = np.zeros_like(m)
+    y0, y1 = int(max(0, ey - 0.35 * fw)), int(min(MAP_H, ey + 0.35 * fw))
+    x0, x1 = int(max(0, face[:, 0].min() - 0.1 * fw)), int(min(MAP_W, face[:, 0].max() + 0.1 * fw))
+    band[y0:y1, x0:x1] = True
+    if (m & band).sum() < GLASS_MIN * fw * fw:
+        return None
+    zone = np.zeros((MAP_H, MAP_W), np.uint8)
+    zone[int(max(0, ey - 0.3 * fw)):int(min(MAP_H, ey + 0.3 * fw)), x0:x1] = 255
+    return _soft(zone, 0, 0.05 * fw).astype(np.float32)
 
 
 # ---------------------------------------------------------------- 사진에 적용
@@ -366,9 +399,11 @@ def patch_origins(hole: np.ndarray, patch: int = PATCH, margin: int = 16) -> lis
 
 def fill_holes(image: np.ndarray, box: CropBox, hole: np.ndarray,
                inpaint: Callable[[np.ndarray, np.ndarray], np.ndarray], batch: int = 8,
-               cache: dict | None = None) -> tuple[np.ndarray, int]:
+               cache: dict | None = None, skin: np.ndarray | None = None,
+               texture: bool = True) -> tuple[np.ndarray, int]:
     """image: 지도를 적용한 사진 (uint8). hole: 조각 해상도 bool. 조각에서 채운 뒤 사진 해상도로 되돌려 구멍 자리에만 섞는다.
-    cache: 조각 위치 → 모델 출력. 주면 있는 것은 다시 계산하지 않는다 (모양 강도만 바꿨을 때 빠르게)."""
+    cache: 조각 위치 → 모델 출력. 주면 있는 것은 다시 계산하지 않는다 (모양 강도만 바꿨을 때 빠르게).
+    texture: 사진 해상도에서 옆 피부의 결을 얹는다 (_texture). skin: 사진 해상도 피부 마스크 (결 가져올 곳 고르기)."""
     origins = patch_origins(hole)
     if not origins:
         return image, 0
@@ -403,6 +438,52 @@ def fill_holes(image: np.ndarray, box: CropBox, hole: np.ndarray,
     f = cv2.remap(filled, U, V, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE) * 255
     out = image.copy()
     reg = out[fy0:fy1, fx0:fx1].astype(np.float32)
+    if texture:
+        f = f + _texture(image, (fx0, fy0, fx1, fy1), m[..., 0], max(1.0, 0.75 * inv), skin)
     out[fy0:fy1, fx0:fx1] = np.clip(reg * (1 - m) + f * m + 0.5, 0, 255).astype(np.uint8)
     n = cv2.connectedComponents(hole.astype(np.uint8))[0] - 1
     return out, n
+
+
+TEX_DIRS = ((1, 0), (-1, 0), (1, 1), (-1, 1), (1, -1), (-1, -1), (0, 1), (0, -1))   # 같은 높이 옆 피부부터
+
+
+def _texture(image: np.ndarray, rect, m: np.ndarray, sigma: float, skin: np.ndarray | None) -> np.ndarray:
+    """메운 자리의 피부 결 (복구 브러시처럼): 채우기는 조각 해상도라 원본 해상도에서는 결이 없다.
+    구멍마다 가까운 구멍 아닌 곳(피부/머리카락 여부가 같은 곳)의 고주파를 가져와 얹는다. 반환: rect 크기 float (h,w,3)."""
+    fx0, fy0, fx1, fy1 = rect
+    H, W = image.shape[:2]
+    tex = np.zeros((fy1 - fy0, fx1 - fx0, 3), np.float32)
+    hole = (m > 0.05).astype(np.uint8)
+    n, lab, st, _ = cv2.connectedComponentsWithStats(hole, connectivity=8)
+    pad = int(3 * sigma) + 2
+    for i in range(1, n):
+        x, y, bw, bh = (int(v) for v in st[i, :4])
+        ax, ay = fx0 + x, fy0 + y
+        sel = lab[y:y + bh, x:x + bw] == i
+        want = float(skin[ay:ay + bh, ax:ax + bw][sel].mean()) if skin is not None else 0.0
+        best = None
+        for mult in (1.2, 1.8, 2.6):
+            d = int(mult * max(bw, bh)) + 6
+            for ux, uy in TEX_DIRS:
+                sx, sy = ax + ux * d, ay + uy * d
+                if sx - pad < 0 or sy - pad < 0 or sx + bw + pad > W or sy + bh + pad > H:
+                    continue
+                # 구멍과 겹치면 안 됨 (구멍은 모두 rect 안에 있다)
+                ox0, oy0 = max(sx, fx0), max(sy, fy0)
+                ox1, oy1 = min(sx + bw, fx1), min(sy + bh, fy1)
+                if ox1 > ox0 and oy1 > oy0 and hole[oy0 - fy0:oy1 - fy0, ox0 - fx0:ox1 - fx0].any():
+                    continue
+                if skin is not None and abs(float(skin[sy:sy + bh, sx:sx + bw][sel].mean()) - want) > 0.25:
+                    continue
+                best = (sx, sy)
+                break
+            if best:
+                break
+        if best is None:
+            continue
+        sx, sy = best
+        src = image[sy - pad:sy + bh + pad, sx - pad:sx + bw + pad].astype(np.float32)
+        hp = (src - cv2.GaussianBlur(src, (0, 0), sigma))[pad:-pad, pad:-pad]
+        tex[y:y + bh, x:x + bw][sel] += hp[sel]
+    return tex

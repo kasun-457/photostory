@@ -78,12 +78,13 @@ def synth_mask(rng: np.random.Generator, p: int) -> np.ndarray:
 class InpaintDataset(Dataset):
     def __init__(self, work: Path, keys: list[str], patch: int = 256, augment: bool = False,
                  synth: float = 0.3, fixed_seed: int | None = None, keep_parts: bool = True,
-                 max_comp: int = MAX_COMP):
+                 max_comp: int = MAX_COMP, psd: bool = False):
         """fixed_seed가 있으면 i번째 항목은 언제나 같은 조각·구멍 (검증용).
         keep_parts=False, max_comp=0 이면 inp1과 같은 구멍."""
         self.work, self.keys, self.p = Path(work), keys, patch
         self.augment, self.synth, self.fixed_seed = augment, synth, fixed_seed
         self.keep_parts, self.max_comp = keep_parts, max_comp
+        self.psd = psd     # 구멍을 수정과정.psd에서 뽑은 칠한 곳으로 (psd_paint, 잔머리·옷 테두리 정리 모양)
 
     def __len__(self):
         return len(self.keys)
@@ -98,8 +99,9 @@ class InpaintDataset(Dataset):
         crops, tg = self.work / "crops", self.work / "targets"
         r = cv2.cvtColor(cv2.imread(str(crops / f"{key}_r.jpg")), cv2.COLOR_BGR2RGB)
         h, w = r.shape[:2]
-        with np.load(tg / f"{key}.npz") as t:
-            fill = t["fill"] > 127
+        src = (self.work / "psd_paint" / f"{key}.npz") if self.psd else (tg / f"{key}.npz")
+        with np.load(src) as t:
+            fill = t["paint" if self.psd else "fill"] > 127
         meta = load_npz(crops / f"{key}.npz")
         person = meta["masks"]["person"]
         if person.shape != (h, w):

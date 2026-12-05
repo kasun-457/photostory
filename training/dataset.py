@@ -34,6 +34,29 @@ MASKS = ("person", "hair", "face_skin", "body_skin", "clothes")
 N_AUX = len(PART_GROUPS) + len(MASKS) + 1
 
 
+def year_value(date: str) -> float:
+    """보정한 날 'YYYY-MM-DD' → 모델 입력 값 ((해 + 달/12) − 2023) / 3. 2026년 초 ≈ 1."""
+    try:
+        y, m = int(date[:4]), int(date[5:7])
+    except (ValueError, TypeError):
+        return 1.0
+    return ((y + (m - 1) / 12) - 2023) / 3
+
+
+def load_years(work: Path) -> dict[str, float]:
+    with open(Path(work) / "crops.csv", newline="", encoding="utf-8-sig") as fh:
+        return {r["key"]: year_value(r.get("date", "")) for r in csv.DictReader(fh)}
+
+
+def bad_pairs(work: Path, q: float = 0.98) -> set[str]:
+    """정답 지도로도 수정본이 잘 안 나오는 짝 (정답 지도 결과 차이 err_tone 위 2%): 지도로 설명 못 하는 보정이 섞임."""
+    with open(Path(work) / "targets.csv", newline="", encoding="utf-8-sig") as fh:
+        rows = [r for r in csv.DictReader(fh) if r["status"] == "ok"]
+    e = np.array([float(r["err_tone"]) for r in rows])
+    cut = float(np.quantile(e, q))
+    return {r["key"] for r, v in zip(rows, e) if v > cut}
+
+
 def list_items(work: Path, split: str | None = None) -> list[str]:
     """정답 지도까지 있는 key 목록. split = 'train' / 'val' / None."""
     with open(work / "crops.csv", newline="", encoding="utf-8-sig") as fh:
@@ -71,10 +94,22 @@ def flip_affine(A: np.ndarray, w: int) -> np.ndarray:
     return (F @ A3 @ F)[:2]
 
 
+def psd_keys(work: Path) -> list[str]:
+    """수정과정.psd에서 칠한 곳을 뽑은 짝 (psd_paint.csv 상태 ok)."""
+    p = Path(work) / "psd_paint.csv"
+    if not p.exists():
+        return []
+    with open(p, newline="", encoding="utf-8-sig") as fh:
+        return [r["key"] for r in csv.DictReader(fh) if r["status"] == "ok"]
+
+
 class MapDataset(Dataset):
-    def __init__(self, work: Path, keys: list[str], augment: bool = False, head: dict | None = None):
+    def __init__(self, work: Path, keys: list[str], augment: bool = False, head: dict | None = None,
+                 psd_fill: bool = False):
         """head: head_transform.load_rigid 결과 (v3). 주면 머리 통째 회전·이동을 정답 유동화에서 빼고 'head'로 따로 준다."""
         self.work, self.keys, self.augment, self.head = Path(work), keys, augment, head
+        self.years = load_years(work)
+        self.psd_fill = psd_fill      # v4 메움: 정답을 수정과정.psd에서 뽑은 칠한 곳으로 (fill_psd)
 
     def __len__(self):
         return len(self.keys)
@@ -106,6 +141,9 @@ class MapDataset(Dataset):
                  flow=flow, alpha=t["alpha"].astype(np.float32) / 255,
                  gain=t["gain"].astype(np.float32), fill=fill,
                  region=t["region"].astype(np.float32) / 255)
+        if getattr(self, "psd_fill", False):
+            with np.load(self.work / "psd_paint" / f"{key}.npz") as pp:
+                d["fill_psd"] = pp["paint"].reshape(H, 2, W, 2).max(axis=(1, 3)).astype(np.float32) / 255
         if self.head is not None:
             from .head_transform import rigid_field
             e = self.head.get(key)
@@ -123,6 +161,7 @@ class MapDataset(Dataset):
                for k, v in d.items()}                                 # 모두 H×W×C 또는 H×W
         out["aux"] = torch.from_numpy(np.ascontiguousarray(aux))
         out["affine"] = torch.from_numpy(A.astype(np.float32))
+        out["year"] = torch.tensor(self.years.get(key, 1.0), dtype=torch.float32)
         return out
 
     def __getitem__(self, i):

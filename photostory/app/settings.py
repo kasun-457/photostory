@@ -28,6 +28,7 @@ class AppSettings:
     hidden_specs: list[str] = field(default_factory=list)
     disabled_steps: list[str] = field(default_factory=list)
     map_mode: str = "rule"             # 보정 방식: "rule" 규칙 / "learned" 학습 모델 (학습설계 3-6)
+    learned_version: str = ""          # 학습 모델 버전 이름 (비우면 기본 = models/files/correction_map.onnx)
     last_purposes: list[str] = field(default_factory=list)
     auto_start: bool = True            # 필요한 사진이 모두 들어가고 얼굴 확인이 끝나면 바로 결과 화면으로
     ui_scale: float = 0.0              # 화면 배율 (글자·버튼 크기). 0 = 모니터 크기에 맞춰 자동
@@ -51,6 +52,8 @@ class AppSettings:
             pass
         if s.map_mode not in ("rule", "learned"):
             s.map_mode = "rule"
+        if not isinstance(s.learned_version, str):
+            s.learned_version = ""
         if s.default_level not in LEVELS:
             s.default_level = "기본"
         if not isinstance(s.ui_scale, (int, float)) or not 0 <= s.ui_scale <= 3:

@@ -1,4 +1,5 @@
 """3-6 앱 연결: 학습 보정 (core/learned_map.py, steps/learned.py)."""
+from pathlib import Path
 from types import SimpleNamespace
 
 import cv2
@@ -138,9 +139,11 @@ class FakeCM:
     def __init__(self, maps):
         self.maps = maps
         self.calls = 0
+        self.paths = []
 
-    def predict(self, rgb, aux):
+    def predict(self, rgb, aux, path=None):
         self.calls += 1
+        self.paths.append(path)
         return self.maps
 
     def inpaint(self, img, mask):
@@ -148,11 +151,18 @@ class FakeCM:
 
 
 class FakeHub:
-    def __init__(self, cm):
+    def __init__(self, cm, versions=()):
         self.cm = cm
+        self.versions = set(versions)
 
     def get(self, role, expected=None):
         return self.cm if role == "correction_map" else SimpleNamespace(segment=fake_seg)
+
+    def file_path(self, role):
+        return Path("기본.onnx")
+
+    def learned_path(self, version=""):
+        return Path(f"{version}.onnx") if version in self.versions else self.file_path("correction_map")
 
 
 def test_step_runs_once_per_size_and_moves_masks():
@@ -196,3 +206,93 @@ def test_processor_mode_switch(tmp_path):
     pytest.importorskip("onnxruntime")
     p = proc.params(s)
     assert p.get("map_mode") == "learned" and set(REPLACES) <= p.disabled and "learned_map" not in p.disabled
+
+
+def test_symmetry_overshoot_is_clamped(monkeypatch):
+    """학습 보정이 코를 중심선 반대쪽으로 넘겨 옮기면, 코 강도를 0을 지나는 지점까지 줄여 다시 적용한다."""
+    import photostory.steps.learned as L
+    img, pts, regs, inp = setup()
+    cx = pts["이마_위"][0]
+    pts = dict(pts, 코밑=(cx + 12.0, 625.0))                      # 원래 오른쪽으로 12px 어긋남
+    regs = dict(regs, 코아래=np.array([[cx - 30, 600], [cx + 50, 600], [cx + 50, 650], [cx - 30, 650]], np.float32))
+    monkeypatch.setattr(L, "measure_template", lambda f, g: SimpleNamespace(center_x=cx, get=lambda i: None))
+    m = zero_maps()
+    m["flow"][0] = 36.0 * inp.box.s / 2         # 코 부위가 왼쪽으로 36px → -24px (넘침)
+    step = LearnedMapStep()
+    step.attach(FakeHub(FakeCM(m)))
+    frame = Frame(img, pts, None, None, 1.0, regions=regs)
+    only_nose = {f"strength.{k}": 0.0 for k in L.PART_KEYS if k != "nose"}
+    out = step.run(frame.copy(), SimpleNamespace(extra={}), RenderParams({"map_mode": "learned", **only_nose}))
+    sym = out.outputs["symmetry"]
+    assert sym["before"]["코"] == pytest.approx(12, abs=0.1)
+    assert abs(sym["after"]["코"]) < 2 and any("코" in s for s in sym["moved"])
+
+
+def test_glasses_band_stops_flow_only():
+    """안경을 쓴 사진(눈 높이 띠에 '장식'): 그 띠에서는 유동화만 멈추고 피부·톤은 그대로. 장식이 없으면 그대로."""
+    img, pts, regs, inp = setup()
+    assert LM.glasses_protect(None, inp) is None
+    acc = np.zeros(img.shape[:2], np.float32)
+    assert LM.glasses_protect(acc, inp) is None
+    ey = int(regs["왼눈"][:, 1].mean())
+    acc[ey - 4:ey + 4, 300:700] = 1                    # 테 조각
+    prot = LM.glasses_protect(acc, inp)
+    assert prot is not None
+    inp.masks["protect"] = prot
+    stg = LM.part_strengths(inp, {})
+    e = inp.box.to_crop(regs["왼눈"]).mean(0) * 0.5
+    ex, ey2 = int(e[0]), int(e[1])
+    mid = inp.box.to_crop(np.array([[500.0, ey]], np.float32))[0] * 0.5      # 두 눈 사이 (띠 안, 눈 밖)
+    mx, my = int(mid[0]), int(mid[1])
+    assert stg.flow[ey2, ex] < 0.05 and stg.flow[my, mx] < 0.05 and stg.skin[my, mx] > 0.9
+    assert stg.skin[ey2, ex] < 0.1                     # 눈 안은 스냅숏을 섞지 않음 (눈동자 흐려짐)
+    assert stg.flow[ey2 + 150, ex] > 0.9               # 띠 아래(입·턱)는 그대로
+
+
+def test_step_uses_chosen_version():
+    """설정에서 고른 버전의 보정 지도로 돌리고, 버전을 바꾸면 모델을 다시 돌림. 없는 버전이면 기본 + 메모."""
+    img, pts, regs, inp = setup()
+    cm = FakeCM(zero_maps())
+    step = LearnedMapStep()
+    step.attach(FakeHub(cm, versions={"v5e", "v1"}))
+    frame = Frame(img, dict(pts), None, None, 1.0, regions=dict(regs))
+    analysis = SimpleNamespace(extra={})
+    step.run(frame.copy(), analysis, RenderParams({"map_mode": "learned", "learned_version": "v5e"}))
+    step.run(frame.copy(), analysis, RenderParams({"map_mode": "learned", "learned_version": "v5e"}))
+    step.run(frame.copy(), analysis, RenderParams({"map_mode": "learned", "learned_version": "v1"}))
+    assert cm.paths == [Path("v5e.onnx"), Path("v1.onnx")]          # 같은 버전은 한 번만
+    out = step.run(frame.copy(), analysis, RenderParams({"map_mode": "learned", "learned_version": "v9"}))
+    assert cm.paths[-1] == Path("기본.onnx") and any("v9" in n for n in out.notes)
+    assert "learned_version" in LearnedMapStep.param_keys
+
+
+def test_hub_lists_versions(tmp_path):
+    import json
+    from photostory.models.hub import ModelHub
+    for name in ("v1", "v5e", "v5d", "v10", "임시"):
+        d = tmp_path / "learned" / name
+        d.mkdir(parents=True)
+        (d / "correction_map.onnx").write_bytes(b"x")
+    (tmp_path / "learned" / "v5e" / "info.json").write_text(json.dumps({"note": "가장 좋음"}), "utf-8")
+    (tmp_path / "learned" / "빈폴더").mkdir()
+    hub = ModelHub(files_dir=tmp_path)
+    vs = hub.learned_versions()
+    assert [v["name"] for v in vs] == ["v10", "v5e", "v5d", "v1", "임시"]
+    assert vs[1]["note"] == "가장 좋음"
+    assert hub.learned_path("v5d") == tmp_path / "learned" / "v5d" / "correction_map.onnx"
+    assert hub.learned_path("없음") == hub.learned_path("") == tmp_path / "correction_map.onnx"
+
+
+def test_processor_passes_version_only_when_learned(tmp_path):
+    from photostory.core.processor import Processor
+    from photostory.core.session import Session
+    from photostory.core.specs import SpecRegistry
+    from photostory.models.hub import ModelHub
+    proc = Processor(ModelHub(files_dir=tmp_path), SpecRegistry(tmp_path / "specs"))
+    s = Session(learned_version="v5e")
+    assert proc.params(s).get("learned_version") == ""          # 규칙 방식이면 버전은 결과에 안 닿음
+    (tmp_path / "correction_map.onnx").write_bytes(b"x")
+    (tmp_path / "inpaint.onnx").write_bytes(b"x")
+    pytest.importorskip("onnxruntime")
+    s.map_mode = "learned"
+    assert proc.params(s).get("learned_version") == "v5e"

@@ -2,6 +2,8 @@
 
 사용:
   py -3.12 -m training.export_onnx --map C:/photostory_data/runs/v1/best.pt --inpaint C:/photostory_data/runs/inp2/best.pt
+  py -3.12 -m training.export_onnx --map C:/photostory_data/runs/v5e/best.pt --version v5e --note "설명"
+      # 앱 설정에서 고를 수 있는 버전: 보정 지도만 learned/v5e/correction_map.onnx + info.json
 결과 (기본 photostory/models/files/, git 밖):
   correction_map.onnx   입력 rgb (1,3,864,704) 0~1, aux (1,12,864,704)  → flow (1,2,…) alpha (1,1,…) gain (1,3,…) fill (1,1,…) 로짓
   inpaint.onnx          입력 img (N,3,256,256) 0~1, mask (N,1,256,256)   → 채운 사진 (N,3,256,256) 0~1
@@ -25,7 +27,7 @@ import torch
 import torch.nn.functional as F
 
 from .inpaint_model import FourierUnit, InpaintNet
-from .model import CorrectionMapNet
+from .model import build
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_OUT = ROOT / "photostory" / "models" / "files"
@@ -119,7 +121,7 @@ def sha256(p: Path) -> str:
 def export_map(ck_path: Path, out: Path) -> dict:
     import onnxruntime as ort
     ck = torch.load(ck_path, map_location="cpu", weights_only=False)
-    net = CorrectionMapNet(checkpoint=False).eval()
+    net = build(ck.get("args"), checkpoint=False).eval()     # v4: 해 입력은 YEAR_APP(최신)으로 고정해 내보냄
     net.load_state_dict(ck["model"])
     wrap = MapWrap(net).eval()
     g = torch.Generator().manual_seed(0)
@@ -170,11 +172,23 @@ def export_inpaint(ck_path: Path, out: Path) -> dict:
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--map", type=Path, required=True)
-    ap.add_argument("--inpaint", type=Path, required=True)
+    ap.add_argument("--inpaint", type=Path, default=None)
     ap.add_argument("--out", type=Path, default=DEFAULT_OUT)
+    ap.add_argument("--version", default="", help="버전 이름. 주면 보정 지도만 learned/{이름}/에 (앱 설정에서 고르는 버전)")
+    ap.add_argument("--note", default="", help="버전 설명 (앱 설정 목록에 보임)")
     a = ap.parse_args(argv)
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
+    if a.version:
+        d = a.out / "learned" / a.version
+        d.mkdir(parents=True, exist_ok=True)
+        info = {"name": a.version, "note": a.note, **export_map(a.map, d / "correction_map.onnx"),
+                "exported": time.strftime("%Y-%m-%d %H:%M")}
+        (d / "info.json").write_text(json.dumps(info, ensure_ascii=False, indent=1, default=str), "utf-8")
+        print(a.version, info["max_abs_diff"])
+        return 0
+    if a.inpaint is None:
+        ap.error("--inpaint가 필요합니다 (--version 없이 기본 모델을 만들 때)")
     a.out.mkdir(parents=True, exist_ok=True)
     info = {"correction_map": export_map(a.map, a.out / "correction_map.onnx"),
             "inpaint": export_inpaint(a.inpaint, a.out / "inpaint.onnx"),

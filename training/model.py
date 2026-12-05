@@ -18,6 +18,15 @@ import torch.nn.functional as F
 from .dataset import N_AUX
 
 GAIN_MAX = 0.7           # log 배율 한계 (≈ ×0.5 ~ ×2)
+YEAR_APP = 1.0           # 앱에서 쓰는 해 값 = (2026 − 2023) / 3 (dataset.year_value)
+
+
+def build(args: dict | None, checkpoint: bool = False) -> "CorrectionMapNet":
+    """학습 기록(args)에 맞는 모델 틀 (v4부터 크기·해 입력이 다를 수 있음)."""
+    a = args or {}
+    w = a.get("widths")
+    return CorrectionMapNet(widths=tuple(int(x) for x in w.split(",")) if w else (16, 48, 96, 192, 256),
+                            attn_layers=int(a.get("attn") or 2), checkpoint=checkpoint, year=bool(a.get("year")))
 
 
 class ResBlock(nn.Module):
@@ -37,10 +46,13 @@ class ResBlock(nn.Module):
 
 class CorrectionMapNet(nn.Module):
     def __init__(self, widths=(16, 48, 96, 192, 256), attn_layers: int = 2, heads: int = 8,
-                 checkpoint: bool = True):
+                 checkpoint: bool = True, year: bool = False):
+        """year (v4): 보정한 해(연도)를 채널 하나로 받는다. 성현님 보정이 해마다 달라져서 (유동화 2020 평균 1.6px →
+        2026 5.2px) 섞어 배우면 가운데로 흐려진다. 앱은 최신 해로 고정해 내보낸다 (export_onnx)."""
         super().__init__()
         self.checkpoint = checkpoint          # 메모리 절약 (RTX 3060 12GB): 중간값을 버렸다가 역전파 때 다시 계산
-        cin = 3 + 3 + N_AUX + 2
+        self.year = year
+        cin = 3 + 3 + N_AUX + 2 + (1 if year else 0)
         self.stem = nn.Conv2d(cin, widths[0], 3, padding=1)
         self.enc = nn.ModuleList()
         self.down = nn.ModuleList()
@@ -70,11 +82,15 @@ class CorrectionMapNet(nn.Module):
             return checkpoint(blk, x, use_reentrant=False)
         return blk(x)
 
-    def forward(self, rgb: torch.Tensor, aux: torch.Tensor) -> dict[str, torch.Tensor]:
+    def forward(self, rgb: torch.Tensor, aux: torch.Tensor, year: torch.Tensor | None = None) -> dict[str, torch.Tensor]:
         b, _, h, w = rgb.shape
         ys = torch.linspace(-1, 1, h, device=rgb.device, dtype=rgb.dtype).view(1, 1, h, 1).expand(b, 1, h, w)
         xs = torch.linspace(-1, 1, w, device=rgb.device, dtype=rgb.dtype).view(1, 1, 1, w).expand(b, 1, h, w)
-        x = torch.cat([rgb * 2 - 1, torch.flip(rgb, dims=[3]) * 2 - 1, aux, xs, ys], 1)
+        parts = [rgb * 2 - 1, torch.flip(rgb, dims=[3]) * 2 - 1, aux, xs, ys]
+        if self.year:
+            yv = year if year is not None else torch.full((b,), YEAR_APP, device=rgb.device)
+            parts.append(yv.to(rgb.dtype).view(b, 1, 1, 1).expand(b, 1, h, w))
+        x = torch.cat(parts, 1)
         x = self.stem(x)
         skips = []
         for i, blk in enumerate(self.enc):
